@@ -134,6 +134,19 @@ public final class PoolMaint {
             public void run() {
                 BUF.setLength(0);
                 STATUS.clear();
+                android.os.PowerManager.WakeLock wl = null;
+                try {
+                    // 体检轮开 partial WakeLock：熄屏后 Android 会把后台进程丢进 freezer，
+                    // pool-maint 线程会卡在 do_freezer_trap（实测 wchan），一轮永远跑不完。
+                    try {
+                        android.os.PowerManager pm = (android.os.PowerManager)
+                                ctx.getSystemService(Context.POWER_SERVICE);
+                        wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                                "magnetflow:poolmaint");
+                        wl.setReferenceCounted(false);
+                        wl.acquire(3 * 60 * 60 * 1000L);
+                    } catch (Throwable ignore) { }
+                } catch (Throwable ignore) { }
                 try {
                     final Context app = ctx;
                     Thread warm = new Thread(new Runnable() {
@@ -149,6 +162,7 @@ public final class PoolMaint {
                     if (Settings.autoClean(ctx)) {
                         try { CloudCleanup.run(ctx); } catch (Throwable t) { log("cleanup " + t); }
                     } else log("cleanup: 已关闭（设置里可开）");
+                    try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable ignore) { }
                     log("=== DONE ===");
                 }
             }
