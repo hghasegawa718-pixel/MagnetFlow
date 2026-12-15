@@ -345,6 +345,14 @@ public final class PoolMaint {
 
     /** 用这个 access_token 查一次 about 的 quota，填 freeGb 并在 note 里显示 free。 */
     private static void fillQuota(Res r, Map<String, String> a, String at) {
+        for (int qa = 0; qa < 2; qa++) {
+            fillQuotaOnce(r, a, at);
+            if (r != null && r.freeGb > 0) return;
+            try { Thread.sleep(1500); } catch (Throwable ignore) { }
+        }
+    }
+
+    private static void fillQuotaOnce(Res r, Map<String, String> a, String at) {
         try {
             if (r == null || a == null || at == null || at.length() < 20) return;
             String cid = a.get("client_id");
