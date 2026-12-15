@@ -53,6 +53,7 @@ public final class PickTest {
             // cloud/add_magnet_5329 异常 java.io.IOException: Canceled，
             // 然后拿不到 fid 直接失败。
             try { com.coretools.magnet.LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
+            LiveTask.sMagnet = magnet;
             Log.i(TAG, "start forceLine=" + forceLine);
             run(ctx, magnet, forceLine, direct);
         } catch (Throwable t) {

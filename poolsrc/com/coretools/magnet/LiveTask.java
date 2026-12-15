@@ -298,6 +298,34 @@ public final class LiveTask {
         } catch (Throwable ignore) { }
     }
 
+    /** 当前任务的 magnet（进程死后用它恢复任务）。 */
+    public static volatile String sMagnet = "";
+
+    /** 持久化当前任务快照：进程被杀后 PoolService 读它重启下载（断点续传）。 */
+    private static void saveLive() {
+        try {
+            if (appCtx == null || !running) return;
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("magnet", sMagnet == null ? "" : sMagnet);
+            o.put("name", name == null ? "" : name);
+            o.put("line", lineOrLast());
+            o.put("done", done);
+            o.put("total", total);
+            o.put("t", System.currentTimeMillis());
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(appCtx.getFilesDir(), "live.json"), false);
+            fo.write(o.toString().getBytes("UTF-8"));
+            fo.close();
+        } catch (Throwable ignore) { }
+    }
+
+    /** 任务正常结束/取消后清掉快照。 */
+    public static void clearLive() {
+        try {
+            if (appCtx != null) new java.io.File(appCtx.getFilesDir(), "live.json").delete();
+        } catch (Throwable ignore) { }
+    }
+
     public static void start(String n) {
         android.util.Log.i("LiveTask", "start(" + n + ") called from " + Thread.currentThread().getName());
         // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务
@@ -317,6 +345,7 @@ public final class LiveTask {
         if (n != null && n.toLowerCase().contains("btih:")) {
             fillNameFromDht(n);
         }
+        saveLive();
     }
 
     /** DHT 兜底取真名：只对拿不到 file_name 的线路生效。 */
@@ -417,7 +446,13 @@ public final class LiveTask {
         if (n != null && n.trim().length() > 0) name = n.trim();
     }
 
+    private static long sLastLiveSave = 0;
+
     public static void progress(String n, long d, long t, long r) {
+        if (System.currentTimeMillis() - sLastLiveSave > 5000) {
+            sLastLiveSave = System.currentTimeMillis();
+            saveLive();
+        }
         // 只挡「已经收尾」的任务；running=false 但没 finished（例如 start 没赶上）要自愈
         if (finished) return;
         if (n != null && n.length() > 0) name = n;
@@ -440,6 +475,7 @@ public final class LiveTask {
     }
 
     public static void finish() {
+        clearLive();
         if (running) {
             StringBuilder sb = new StringBuilder("finish() from ")
                     .append(Thread.currentThread().getName())

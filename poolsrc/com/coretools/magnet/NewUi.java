@@ -112,7 +112,33 @@ public final class NewUi {
     // ======================= 入口 =======================
 
     public static void install(final Activity act) {
+        try {
+            android.content.Intent _it = act.getIntent();
+            android.util.Log.i("NewUi", "install intent=" + (_it == null ? "null" : _it.getAction())
+                    + " data=" + (_it == null || _it.getData() == null ? "null" : _it.getData()));
+        } catch (Throwable ignore) { }
         applyTheme(act);
+        // 外部调用入口（磁迹 MagnetScope 的下载按钮等）：
+        // ACTION_VIEW magnet: / .torrent → 自动弹新建任务框预填链接
+        try {
+            final android.content.Intent ext = act.getIntent();
+            if (ext != null && android.content.Intent.ACTION_VIEW.equals(ext.getAction())) {
+                android.net.Uri u = ext.getData();
+                String link = u == null ? "" : String.valueOf(u);
+                android.util.Log.i("NewUi", "ext intent action=" + ext.getAction() + " link=" + link);
+                if (link.startsWith("magnet:") || link.startsWith("http") || link.endsWith(".torrent")) {
+                    final String lk = link;
+                    android.util.Log.i("NewUi", "ext magnet -> prefill dialog");
+                    act.getWindow().getDecorView().postDelayed(new Runnable() {
+                        public void run() {
+                            try { askMagnet(act, lk); } catch (Throwable t2) {
+                                try { askMagnet(act); } catch (Throwable ignore) { }
+                            }
+                        }
+                    }, 400);
+                }
+            }
+        } catch (Throwable ignore) { }
         try {
             try { PoolAutoRefill.start(act.getApplicationContext()); } catch (Throwable ignore) { }
             try { PoolAlarm.schedule(act.getApplicationContext()); } catch (Throwable ignore) { }
@@ -1411,6 +1437,10 @@ public final class NewUi {
     // ======================= 交互 =======================
 
     private static void askMagnet(final Activity act) {
+        askMagnet(act, "");
+    }
+
+    private static void askMagnet(final Activity act, final String prefill) {
         final android.app.Dialog d = new android.app.Dialog(act);
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -1432,6 +1462,7 @@ public final class NewUi {
         in.setBackground(round(SURFACE, 10, LINE));
         in.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
         in.setMaxLines(3);
+        if (prefill != null && prefill.length() > 0) in.setText(prefill);
         LinearLayout.LayoutParams ip0 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ip0.topMargin = dp(act, 12);
@@ -1924,6 +1955,7 @@ public final class NewUi {
             toast(act, "需要 magnet 链接或 40 位 infohash");
             return;
         }
+        LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
         try {
             if (sHudOverlay != null) sHudOverlay.showAndReset();
             Field f = act.getClass().getDeclaredField("editMagnet");

@@ -50,6 +50,18 @@ public final class PoolService extends Service {
     private static final String CH = "pool_maint";
     private static final int NID = 0x504b;
     public static final String ACTION_START = "com.coretools.magnet.action.POOL_START";
+
+    private static String readAll(java.io.File f) {
+        try {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+            in.close();
+            return bo.toString("UTF-8");
+        } catch (Throwable t) { return ""; }
+    }
     public static final String ACTION_STOP = "com.coretools.magnet.action.POOL_STOP";
     public static final String ACTION_TICK = "com.coretools.magnet.action.POOL_TICK";
 
@@ -88,6 +100,27 @@ public final class PoolService extends Service {
             } catch (Throwable t) { Log.w(TAG, "fg " + t); }
         }
         try { PoolAlarm.schedule(this); } catch (Throwable ignore) { }
+        // 进程被杀后的任务恢复：live.json 里有未完成任务就重启下载（引擎断点续传）
+        try {
+            java.io.File lf = new java.io.File(getFilesDir(), "live.json");
+            if (lf.exists() && !LiveTask.running) {
+                org.json.JSONObject o = new org.json.JSONObject(readAll(lf));
+                String m2 = o.optString("magnet", "");
+                String line2 = o.optString("line", "");
+                long t2 = o.optLong("t", 0);
+                if (m2.startsWith("magnet:") && System.currentTimeMillis() - t2 < 24 * 3600_000L) {
+                    android.util.Log.i(TAG, "恢复未完成任务 line=" + line2 + " " + m2.substring(0, 48));
+                    android.content.Intent it = new android.content.Intent();
+                    it.setClassName(getPackageName(), "com.coretools.magnet.ui.DownloadService");
+                    it.setAction("com.coretools.magnet.action.START_DOWNLOAD");
+                    it.putExtra("magnet", m2);
+                    it.putExtra("line", line2);
+                    it.putExtra("lines", com.coretools.magnet.RouteSelector2.fullCsvOf(m2));
+                    if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(it);
+                    else startService(it);
+                }
+            }
+        } catch (Throwable ignore) { }
         try { DownloadWatcher.start(this); } catch (Throwable ignore) { }
         try { AutoTest.maybeStart(getApplicationContext()); } catch (Throwable ignore) { }
         try { RouteLab.maybeStart(getApplicationContext()); } catch (Throwable ignore) { }
@@ -155,6 +188,27 @@ public final class PoolService extends Service {
         } finally {
             try { if (wl != null) wl.release(); } catch (Throwable ignore) { }
             try { PoolAlarm.schedule(this); } catch (Throwable ignore) { }
+        // 进程被杀后的任务恢复：live.json 里有未完成任务就重启下载（引擎断点续传）
+        try {
+            java.io.File lf = new java.io.File(getFilesDir(), "live.json");
+            if (lf.exists() && !LiveTask.running) {
+                org.json.JSONObject o = new org.json.JSONObject(readAll(lf));
+                String m2 = o.optString("magnet", "");
+                String line2 = o.optString("line", "");
+                long t2 = o.optLong("t", 0);
+                if (m2.startsWith("magnet:") && System.currentTimeMillis() - t2 < 24 * 3600_000L) {
+                    android.util.Log.i(TAG, "恢复未完成任务 line=" + line2 + " " + m2.substring(0, 48));
+                    android.content.Intent it = new android.content.Intent();
+                    it.setClassName(getPackageName(), "com.coretools.magnet.ui.DownloadService");
+                    it.setAction("com.coretools.magnet.action.START_DOWNLOAD");
+                    it.putExtra("magnet", m2);
+                    it.putExtra("line", line2);
+                    it.putExtra("lines", com.coretools.magnet.RouteSelector2.fullCsvOf(m2));
+                    if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(it);
+                    else startService(it);
+                }
+            }
+        } catch (Throwable ignore) { }
         try { DownloadWatcher.start(this); } catch (Throwable ignore) { }
         }
     }
@@ -162,6 +216,27 @@ public final class PoolService extends Service {
     @Override public void onTaskRemoved(Intent root) {
         // 用户从最近任务划掉：闹钟保活，10 分钟内自恢复
         try { PoolAlarm.schedule(this); } catch (Throwable ignore) { }
+        // 进程被杀后的任务恢复：live.json 里有未完成任务就重启下载（引擎断点续传）
+        try {
+            java.io.File lf = new java.io.File(getFilesDir(), "live.json");
+            if (lf.exists() && !LiveTask.running) {
+                org.json.JSONObject o = new org.json.JSONObject(readAll(lf));
+                String m2 = o.optString("magnet", "");
+                String line2 = o.optString("line", "");
+                long t2 = o.optLong("t", 0);
+                if (m2.startsWith("magnet:") && System.currentTimeMillis() - t2 < 24 * 3600_000L) {
+                    android.util.Log.i(TAG, "恢复未完成任务 line=" + line2 + " " + m2.substring(0, 48));
+                    android.content.Intent it = new android.content.Intent();
+                    it.setClassName(getPackageName(), "com.coretools.magnet.ui.DownloadService");
+                    it.setAction("com.coretools.magnet.action.START_DOWNLOAD");
+                    it.putExtra("magnet", m2);
+                    it.putExtra("line", line2);
+                    it.putExtra("lines", com.coretools.magnet.RouteSelector2.fullCsvOf(m2));
+                    if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(it);
+                    else startService(it);
+                }
+            }
+        } catch (Throwable ignore) { }
         try { DownloadWatcher.start(this); } catch (Throwable ignore) { }
         super.onTaskRemoved(root);
     }
