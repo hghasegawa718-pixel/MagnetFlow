@@ -1,0 +1,493 @@
+package com.coretools.magnet;
+
+/** 当前正在下载的任务（给界面显示进度用，纯内存）。 */
+public final class LiveTask {
+    public static volatile boolean running;
+    /** PoolService 注入，用于 DHT 补真名 */
+    public static volatile android.content.Context appCtx;
+    public static volatile String name = "";
+    /** 当前任务实际走的线路（bt/pikpak/terabox/seedr/...），用来在卡片上显示 */
+    public static volatile String line = "";
+    public static volatile String stage = "";
+    public static volatile long done;
+    public static volatile long total;
+    public static volatile long rate;
+    /** 本次下载开始时刻（成功回写实测 bps 用）。 */
+    public static volatile long startAt;
+    public static volatile boolean cancel;
+    /** 暂停标志：true 时引擎把 torrent 挂起（不下载但保留连接状态） */
+    public static volatile boolean paused;
+    /** 已收尾标记：finish 后置 true，progress/stage 不再更新；新任务 start 会清零。 */
+    public static volatile boolean finished;
+
+    private LiveTask() { }
+
+    /** 引擎内部检测到取消时调用：把内存标志也置上，避免外部 ctl_cancel 被清掉后判断失效。 */
+    public static void markCancelled() {
+        cancel = true;
+    }
+
+    public static void requestCancel() {
+        cancel = true;
+        android.util.Log.i("LiveTask", "requestCancel from " + Thread.currentThread().getName());
+    }
+
+    public static void requestPause() { paused = true; }
+
+    public static void requestResume() { paused = false; }
+
+    public static boolean paused() { return paused; }
+
+    /**
+     * 新任务排队时先清掉上一个任务留下的取消/暂停。
+     * 必须在 DownloadService.startDownload 里调：那条路径比重试线程更早，
+     * 否则 cancel 会一直是 true，新的下载永远起不来（取消一次后就再也下不动）。
+     */
+    public static void resetForNewTask() {
+        cancel = false;
+        paused = false;
+        finished = false;
+        // 关键：外部标志文件也必须清，否则上一轮测试/用户取消留下的 ctl_cancel
+        // 会让新任务在 fetchCached 里立刻被判成"用户取消"，永远起不来
+        clearCtl();
+        TrackerBoost.reset();
+        android.util.Log.i("LiveTask", "resetForNewTask: cancel=false");
+    }
+
+    /**
+     * 云端线路（pikpak/terabox/seedr/...）统一的取消与暂停闸门。
+     * 在 DownloadService$2.onProgress 里调用：
+     *   取消 -> 抛 Cancelled 让引擎的 try/catch 中断传输
+     *   暂停 -> 原地阻塞，进度回调不再推进，等于把流卡住
+     */
+    public static void gate() {
+        // 暂停/取消时先把所有在用 socket 关掉：4 线程各自带缓冲，
+        // 只靠"下次 read 前检查"会多写 8~21MB，关 socket 才能立刻停。
+        if (cancelled() || pausedNow()) {
+            abortSockets();
+            try { HttpAbort.abortAll(); } catch (Throwable ignore) { }
+        }
+        while (pausedNow() && !cancelled()) {
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (cancelled()) throw new Cancelled();
+    }
+
+    private static Thread watchdog;
+
+    /**
+     * 所有线路的取消看门狗：云端线路在「转存阶段」没有进度回调，
+     * gate() 挂不到那里，只能靠这个线程定时检查并打断工作线程。
+     */
+    public static void armWatchdog(final Object service, final Object workThread) {
+        disarmWatchdog();
+        watchdog = new Thread(new Runnable() {
+            @Override public void run() {
+                while (!watchdogDone) {
+                    try { Thread.sleep(500L); }
+                    catch (InterruptedException ie) { return; }
+                    if (cancelled() || pausedNow()) {
+                        abortSockets();
+                    }
+                    if (cancelled()) {
+                        android.util.Log.i("LiveTask", "看门狗：检测到取消，打断工作线程");
+                        // 准备阶段（云端转存/列文件/拿直链）阻塞在 HttpURLConnection
+                        // 的 read 上，interrupt() 对它无效，必须先把连接断掉，
+                        // 否则任务会卡在「准备中」直到 30~40 秒超时。
+                        try { HttpAbort.abortAll(); } catch (Throwable ignore) { }
+                        try {
+                            if (workThread instanceof Thread) {
+                                ((Thread) workThread).interrupt();
+                            }
+                        } catch (Throwable ignore) { }
+                        return;
+                    }
+                }
+            }
+        }, "cancel-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+    }
+
+    private static volatile boolean watchdogDone;
+
+    public static void disarmWatchdog() {
+        watchdogDone = true;
+        if (watchdog != null) {
+            try { watchdog.interrupt(); } catch (Throwable ignore) { }
+            watchdog = null;
+        }
+        watchdogDone = false;
+    }
+
+    /** 关掉 SocketDownloader 里所有在用的 socket。 */
+    private static void abortSockets() {
+        try {
+            com.coretools.magnet.engine.SocketDownloader.abortAll();
+        } catch (Throwable ignore) { }
+    }
+
+    /** 取消信号，仅用于中断云端传输循环。 */
+    public static final class Cancelled extends RuntimeException {
+        public Cancelled() { super("cancelled"); }
+    }
+
+    /**
+     * 引擎每轮开头调用：处理取消和暂停，返回 true 表示该停下来了。
+     * 全部逻辑收在这里，smali 侧只要一次 move-result，不用挤寄存器。
+     */
+    public static void shouldStop(Object btSession, String infohash) {
+        if (btSession == null) return;
+        try {
+            java.lang.reflect.Method m;
+            boolean extCancel = ctlFlag("ctl_cancel");
+            if (cancel || extCancel) {
+                m = btSession.getClass().getMethod("stop");
+                m.invoke(btSession);
+                if (!finished) {
+                    android.util.Log.i("LiveTask", "已按用户请求取消");
+                    // 立刻收尾：引擎超时退出要等 120 秒，这段时间界面还挂着旧进度，
+                    // 用户看到的就是"取消了但还在跑"。
+                    finish();
+                    stage = "已取消";
+                }
+                return;
+            }
+            if (paused || ctlFlag("ctl_pause")) {
+                m = btSession.getClass().getMethod("pause", String.class);
+                m.invoke(btSession, infohash);
+                if (!"已暂停".equals(stage)) {
+                    android.util.Log.i("LiveTask", "已暂停 torrent");
+                    stage = "已暂停";
+                }
+            } else if ("已暂停".equals(stage)) {
+                m = btSession.getClass().getMethod("resumeTorrent", String.class);
+                m.invoke(btSession, infohash);
+                stage = "下载中";
+            }
+        } catch (Throwable e) {
+            android.util.Log.i("LiveTask", "shouldStop 失败 " + e);
+        }
+    }
+
+    /** 由 DownloadService / PickTest 在真正开始下载前调用。 */
+    public static void setLine(String s) {
+        line = s == null ? "" : s;
+        android.util.Log.i("LiveTask", "line=" + line);
+        // 持久化：sweep 兜底路径在进程重启后仍要知道这条任务走的哪条线路
+        try {
+            android.content.Context c = appCtx;
+            if (c != null && line.length() > 0) {
+                c.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
+                 .edit().putString("last_line", line).apply();
+            }
+        } catch (Throwable e) {
+            android.util.Log.i("LiveTask", "shouldStop 失败 " + e);
+        }
+    }
+
+    /** 给 sweep 等兜底路径用：内存有就用内存，否则读上次持久化的线路。 */
+    public static String lineOrLast() {
+        if (line != null && line.length() > 0) return line;
+        try {
+            android.content.Context c = appCtx;
+            if (c != null) {
+                String v = c.getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE)
+                        .getString("last_line", "");
+                if (v != null) return v;
+            }
+        } catch (Throwable ignore) { }
+        return "";
+    }
+
+    private static volatile long lastCancelLog;
+
+    public static boolean cancelled() {
+        boolean c = cancel;
+        if (!c) {
+            boolean f = ctlFlag("ctl_cancel");
+            // 每秒最多打一条，避免刷屏
+            long now = System.currentTimeMillis();
+            if (f && now - lastCancelLog > 1000) {
+                lastCancelLog = now;
+                android.util.Log.i("LiveTask", "cancelled() 读到 ctl_cancel=true");
+                // 取消时把「下次接着跑」的队列一并清掉，否则 PoolService
+                // 下次启动 resumeNextLine 又把任务拉起来，用户看到的就是
+                // 「点了取消，过一会儿又自己在跑」。
+                try {
+                    new java.io.File("/data/data/com.coretools.magnet/files/nextline.txt").delete();
+                } catch (Throwable ignore) { }
+                try {
+                    com.coretools.magnet.RetryPlan.clearPending();
+                } catch (Throwable ignore) { }
+            }
+            c = f;
+        }
+        return c;
+    }
+
+    /**
+     * 确保 appCtx 已就绪。
+     *
+     * <p>原来 appCtx 只在 PoolService.onCreate 里赋值。如果用户直接点下载、
+     * PoolService 还没起来，appCtx 就是 null，ctlFlag 一路 return false，
+     * 界面上点「取消」写出来的 ctl_cancel 文件根本读不到 ——
+     * 表现就是「取消了但任务还在跑」。
+     *
+     * <p>这里用一个反射兜底拿 ActivityThread.currentApplication()，
+     * 任何进程都能拿到 Application 实例，不依赖哪个 Service 先起。
+     */
+    public static void ensureCtx() {
+        try { NetProxy.install(); } catch (Throwable ignore) { }
+
+        if (appCtx != null) return;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            java.lang.reflect.Method m = at.getDeclaredMethod("currentApplication");
+            m.setAccessible(true);
+            Object app = m.invoke(null);
+            if (app instanceof android.content.Context) {
+                appCtx = (android.content.Context) app;
+                android.util.Log.i("LiveTask", "ensureCtx 兜底拿到 Application");
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("LiveTask", "ensureCtx 失败 " + t);
+        }
+    }
+
+    /** 外部控制通道：downloads 同级目录下的标志文件，脚本可直接 touch 触发。 */
+    private static boolean ctlFlag(String name) {
+        // 先用硬编码包路径 —— 完全不依赖 appCtx。
+        // 之前 appCtx 只在 PoolService.onCreate 赋值，用户直接点下载时它是 null，
+        // ctlFlag 一路 return false，界面上点取消写出来的 ctl_cancel 根本读不到。
+        try {
+            java.io.File direct = new java.io.File(
+                    "/data/data/com.coretools.magnet/files/" + name);
+            if (direct.exists()) return true;
+        } catch (Throwable ignore) { }
+        try {
+            ensureCtx();
+            android.content.Context c = appCtx;
+            if (c == null) return false;
+            return new java.io.File(c.getFilesDir(), name).exists();
+        } catch (Throwable ignore) { return false; }
+    }
+
+    /** 判断当前是否应处于暂停态（含外部标志）。 */
+    public static boolean pausedNow() { return paused || ctlFlag("ctl_pause"); }
+
+    /** 清掉外部控制标志。 */
+    public static void clearCtl() {
+        // 与 ctlFlag 对称：硬编码包路径直删，不依赖 appCtx。
+        // appCtx 只在 PoolService.onCreate 赋值，PickTest/直连下载时是 null，
+        // clearCtl 直接 return → ctl_cancel 残留 → probeAll 全部 LineProbe("skipped")。
+        try {
+            new java.io.File("/data/data/com.coretools.magnet/files/ctl_cancel").delete();
+            new java.io.File("/data/data/com.coretools.magnet/files/ctl_pause").delete();
+        } catch (Throwable ignore) { }
+        try {
+            android.content.Context c = appCtx;
+            if (c == null) return;
+            new java.io.File(c.getFilesDir(), "ctl_cancel").delete();
+            new java.io.File(c.getFilesDir(), "ctl_pause").delete();
+        } catch (Throwable ignore) { }
+    }
+
+    public static void start(String n) {
+        android.util.Log.i("LiveTask", "start(" + n + ") called from " + Thread.currentThread().getName());
+        // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务
+        finish();
+        finished = false;
+        startAt = System.currentTimeMillis();
+        cancel = false;
+        paused = false;
+        name = shortOf(n);
+        stage = "准备中";
+        done = 0;
+        total = 0;
+        rate = 0;
+        running = true;
+        // 纯 BT / p2sp / webseed 这些线路本身没有文件名，
+        // 起一个后台 DHT 抓元数据，拿到后把 hash 换成真名
+        if (n != null && n.toLowerCase().contains("btih:")) {
+            fillNameFromDht(n);
+        }
+    }
+
+    /** DHT 兜底取真名：只对拿不到 file_name 的线路生效。 */
+    private static void fillNameFromDht(final String magnet) {
+        // 0) torrent 缓存站：一次 HTTP 就能拿到 .torrent 里的 name，比 DHT 快得多，
+        //    对冷门/死种尤其有效（DHT 上可能根本没有 peer 提供 metadata）
+        final String ih = TrackerBoost.hashOf(magnet);
+        if (ih != null) {
+            final String cachedName = TorrentCache.nameOf(ih);
+            if (cachedName != null && cachedName.length() > 0) {
+                android.util.Log.i("LiveTask", "缓存站补名 " + cachedName);
+                setName(cachedName);
+                return;
+            }
+        }
+
+        // 1) 磁力自带 dn= 参数最省事，不需要任何网络
+        String dn = queryParam(magnet, "dn");
+        if (dn != null && dn.length() > 0) {
+            android.util.Log.i("LiveTask", "dn 补名 " + dn);
+            setName(dn);
+            return;
+        }
+        // libtorrent 2.1.0 在 socks5 host 空串上会 abort，BtSession.start 已改成空 host 不设代理
+        final android.content.Context ctx = appCtx;
+        if (ctx == null) return;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    MagnetPreview.start(ctx, magnet, new MagnetPreview.Listener() {
+                        public void onStage(String s) {
+                            android.util.Log.i("LiveTask", "DHT 阶段 " + s);
+                            // 用户取消/任务结束时立刻从 MagnetPreview 里退出来。
+                            // 原来这条线程完全不看取消，取消后还在后台抓 DHT，
+                            // 界面就一直停在「准备中」/「DHT 阶段 Ns」。
+                            if (cancelled() || !running) {
+                                android.util.Log.i("LiveTask", "DHT 补名中止（已取消）");
+                                throw new RuntimeException("cancelled");
+                            }
+                        }
+                        public void onFiles(java.util.List<MagnetPreview.Item> files) {
+                            if (files == null || files.isEmpty()) return;
+                            MagnetPreview.Item best = files.get(0);
+                            for (MagnetPreview.Item it : files) {
+                                if (it.size > best.size) best = it;
+                            }
+                            String p = best.path;
+                            if (p == null || p.length() == 0) return;
+                            int slash = p.lastIndexOf('/');
+                            String base = slash >= 0 ? p.substring(slash + 1) : p;
+                            if (base.length() == 0) return;
+                            android.util.Log.i("LiveTask", "DHT 补名 " + base);
+                            setName(base);
+                        }
+                        public void onError(String m) {
+                            android.util.Log.i("LiveTask", "DHT 补名失败 " + m);
+                        }
+                    });
+                } catch (Throwable ignore) { }
+            }
+        }, "dht-name").start();
+    }
+
+    /** 从 magnet 的 query 里取参数（只处理常见情况，不做完整 URL 解码）。 */
+    private static String queryParam(String magnet, String key) {
+        if (magnet == null) return null;
+        int q = magnet.indexOf('?');
+        if (q < 0) return null;
+        String[] parts = magnet.substring(q + 1).split("&");
+        for (String kv : parts) {
+            int eq = kv.indexOf('=');
+            if (eq <= 0) continue;
+            if (!key.equals(kv.substring(0, eq))) continue;
+            String v = kv.substring(eq + 1);
+            try {
+                return java.net.URLDecoder.decode(v, "UTF-8");
+            } catch (Throwable t) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /** 磁力/哈希统一缩成可读短名：dd8255ecdc7c 这种。 */
+    static String shortOf(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        int i = t.toLowerCase().indexOf("btih:");
+        if (i >= 0) t = t.substring(i + 5);
+        int amp = t.indexOf('&');
+        if (amp > 0) t = t.substring(0, amp);
+        if (t.length() > 12) t = t.substring(0, 12);
+        return t;
+    }
+
+    /** 解析出真实文件名后立刻替换掉占位的线路名。 */
+    public static void setName(String n) {
+        if (n != null && n.trim().length() > 0) name = n.trim();
+    }
+
+    public static void progress(String n, long d, long t, long r) {
+        // 只挡「已经收尾」的任务；running=false 但没 finished（例如 start 没赶上）要自愈
+        if (finished) return;
+        if (n != null && n.length() > 0) name = n;
+        done = d;
+        if (t > 0) total = t;   // t=0 是"未知"：不要把已知的 total 冲成 0（否则收尾条件 total>0 永远不成立）
+        rate = r;
+        stage = "下载中";
+        running = true;
+    }
+
+    /** onStart 的总大小入口：原来 DownloadService$2.onStart 完全没用这个参数 → total 恒 0。 */
+    public static void setTotal(long t) {
+        if (t > 0) total = t;
+    }
+
+    public static void stage(String s) {
+        if (finished) return;
+        stage = s;
+        running = true;
+    }
+
+    public static void finish() {
+        if (running) {
+            StringBuilder sb = new StringBuilder("finish() from ")
+                    .append(Thread.currentThread().getName())
+                    .append(" name=").append(name)
+                    .append(" done=").append(done).append("/").append(total);
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            for (int i = 1; i < st.length && i <= 6; i++) {
+                String c = st[i].getClassName();
+                sb.append(" <- ").append(c.substring(c.lastIndexOf('.') + 1))
+                  .append('.').append(st[i].getMethodName());
+            }
+            android.util.Log.i("LiveTask", sb.toString());
+        }
+        // 同步清掉 tasks.jsonl 里的 running 标记，否则 NewUi 的
+        // listRunning() 会一直把已结束的任务当成「下载中」渲染出来。
+        try {
+            ensureCtx();
+            if (appCtx != null) com.coretools.magnet.TaskStore.clearRunning(appCtx);
+        } catch (Throwable ignore) { }
+        // 任务收尾时扫掉下载目录里的空壳目录（多文件种子取消/失败会留下）。
+        try {
+            ensureCtx();
+            if (appCtx != null) com.coretools.magnet.DirCleanup.sweepAsync(appCtx);
+        } catch (Throwable ignore) { }
+        // 任务收尾时删云端那一份（完成和取消都走这里）。
+        // 以前 purgeFid/purgeRecent 只在 AutoTest 里调过，生产路径一次都没调，
+        // 所以云端文件一直留着占配额。
+        try {
+            ensureCtx();
+            if (appCtx != null) {
+                String ln = line;
+                String nm = name;
+                android.util.Log.i("CloudPurge", "finish 触发云端清理 line=" + ln + " name=" + nm);
+                com.coretools.magnet.CloudPurge.purgeAsync(appCtx, ln, nm);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("CloudPurge", "finish 清理异常 " + t);
+        }
+        // 主动让 UI 重绘。NewUi 的定时器实测没跑起来（日志一条都没有），
+        // 这里用主线程 Handler post 一个 NewUi.sRefresh 的调用兜底。
+        try {
+            com.coretools.magnet.NewUi.requestRefresh();
+        } catch (Throwable ignore) { }
+        running = false;
+        finished = true;
+        stage = "";
+        done = 0;
+        total = 0;
+        rate = 0;
+    }
+}

@@ -1,0 +1,946 @@
+package com.coretools.magnet;
+
+import android.content.Context;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * RouteSelector2 —— 四步选路的并行测速版（独立文件，RouteSelector.java 原样保留）。
+ *
+ * <p>规则（顺序即优先级，前三步是硬过滤，只看“能不能下”，不看快不快）：</p>
+ * <ol>
+ *   <li><b>死种过滤</b>：probe.hit=false（拿不到元数据/文件列表）→ 排除；</li>
+ *   <li><b>容量过滤</b>：文件大小 &gt; 该线路最大免费容量 → 排除
+ *       （pikpak 6GB、seedr 2GB、cilizhai 100GB、terabox 1TB，其余 0=不受限）；</li>
+ *   <li><b>违规过滤</b>：detail 含 copyright/violation/违规/banned/infring/forbidden/not allowed → 排除；</li>
+ *   <li><b>最快</b>：剩下的候选<b>同时</b>各拉 2MB（Range: bytes=0-2097151），2 秒统一停表，
+ *       按 B/s 排序取第一。</li>
+ * </ol>
+ *
+ * <p>为什么并行：串行版 9 条 × 2s ≈ 18s，而且先测的线路独占带宽、后测的被前一个的
+ * 残留连接拖慢，排序本身就不公平。并行版所有候选在同一 2 秒窗口里抢同一条出口，
+ * 测的是“同一时刻谁真能把字节搬回来”，总耗时收敛到 2~4 秒；对手机流量也更友好。</p>
+ *
+ * <p>线程约束：CountDownLatch 让所有任务同时起跑，共享一个绝对 deadline；主线程用
+ * Future.get(剩余时间) 等，超时 cancel(true) + disconnect() 打断阻塞中的 socket read，
+ * 最后 shutdownNow() + awaitTermination()，线程全部 daemon，异常路径也不会留下连接或线程。</p>
+ *
+ * <p>说明：云端 API 线路（pikpak/terabox/torbox/seedr/cilizhai）在探测阶段通常不给直链，
+ * 这类候选 bps=0、保留但在排序里靠后；如果一个有实测吞吐的都没有，才回退按 probeMs 选，
+ * 并在 note 里标注“回退”。bt 是本地引擎，同样按 probeMs 回退。</p>
+ */
+public final class RouteSelector2 {
+    private static final String TAG = "RouteSel2";
+    /** 最近一次选路的候选顺序（首位=选中）。保留给无参 rankedCsv() 兼容 smali。 */
+    public static volatile String[] lastRanked = new String[0];
+    /** 按磁力 hash 绑定的候选顺序：多任务并发时不会互相串。 */
+    private static final java.util.Map<String, String[]> RANKED =
+            new java.util.concurrent.ConcurrentHashMap<String, String[]>();
+    private static final long MB = 1024L * 1024L;
+    /** 并行测速窗口：统一读 2 秒。 */
+    private static final int READ_MS = 2000;
+    /** 每个候选最多拉 2MB，Range 头固定按这个值算。 */
+    private static final long SAMPLE = 2L * MB;
+    private static final String RANGE = "bytes=0-" + (SAMPLE - 1);
+    private static final String UA = "PikPak/2.16.1.5956";
+
+    private RouteSelector2() { }
+
+    /** 一条线路的静态能力。maxFree=0 表示不受云端容量限制。 */
+    static final class Cap {
+        final String line;
+        final long maxFree;
+        final String note;
+
+        Cap(String l, long m, String n) {
+            line = l;
+            maxFree = m;
+            note = n;
+        }
+    }
+
+    private static final List<Cap> TABLE = buildTable();
+
+    private static List<Cap> buildTable() {
+        List<Cap> t = new ArrayList<Cap>();
+        t.add(new Cap("pikpak", 6L * 1024 * MB, "免费号 6GB/号"));
+        t.add(new Cap("seedr", 2L * 1024 * MB, "free plan 2GB"));
+        t.add(new Cap("cilizhai", 100L * 1024 * MB, "磁力宅 100GB"));
+        t.add(new Cap("terabox", 1024L * 1024 * MB, "1TB"));
+        t.add(new Cap("torbox", 0, "按 plan，未知"));
+        t.add(new Cap("bt", 0, "本地磁盘"));
+        t.add(new Cap("webseed", 0, "直连不落盘"));
+        t.add(new Cap("p2sp", 0, "直连不落盘"));
+        t.add(new Cap("xunlei", 0, "P2SP 引擎，本地磁盘"));
+        // zbigz 已下线：免费档 150KB/s + 单文件 100MB/1GB，实测缓存永远不推进
+        return t;
+    }
+
+    static List<Cap> table() {
+        return TABLE;
+    }
+
+    static Cap capOf(String line) {
+        for (int i = 0; i < TABLE.size(); i++) {
+            Cap c = TABLE.get(i);
+            if (c.line.equals(line)) return c;
+        }
+        return new Cap(line, 0, "");
+    }
+
+    /** 违规文案判定（大小写不敏感，中文原样匹配）。 */
+    static boolean isViolation(String detail) {
+        if (detail == null) return false;
+        String d = detail.toLowerCase();
+        return d.contains("copyright") || d.contains("violation") || d.contains("违规")
+                || d.contains("banned") || d.contains("infring") || d.contains("forbidden")
+                || d.contains("not allowed");
+    }
+
+    /** 过滤后进入测速的候选（字段从 smali 里的 LineProbe 反射读出来）。 */
+    static final class Cand {
+        String line = "";
+        String detail = "";
+        String url = "";
+        String note = "";
+        boolean hit;
+        long probeMs;
+        long bps;
+        int histSamples;   // 历史样本数，用于"死线路降级"判断
+        long trialMs = -1;   // 云盘试提交耗时（-1=未试）。越快代表该线路对这个种子越"热"。
+        boolean verified;      // 是否针对"这个种子"验证过（不是只看账号）
+        double secRate = -1;   // 该线路秒传率（-1=无样本）；低说明"种子吃不下"
+        long histBps;          // 该线路历史中位吞吐（真实下载统计）
+        double histOk;         // 历史成功率
+        boolean unknownSize;   // 文件大小未知：容量无法校验，排序时压到后面
+        boolean diskLow;       // 本地空间不足（所有线路最终都写手机）
+        long maxFree;          // 该线路容量上限，用于"大小未知"时按容量排序
+    }
+
+    /**
+     * 排序 = 用户规则④「可选线路中，以最快的为最优」。
+     *
+     * 硬过滤（死种/容量/违规/账号无效）已经在 decide 的过滤层做完，
+     * 走到这里的所有候选都是"能下"的，剩下唯一的任务就是比谁快。
+     *
+     * 速度证据分三层，从硬到软：
+     *   ① 实测 bps（有直链的线路：bt/webseed/xunlei 实拉 2MB 测的吞吐）—— 最可信
+     *   ② 试提交 trialMs（云盘线路：add_torrent 提交耗时，越快=线路越热）—— 次可信
+     *   ③ 历史 histBps/histOk（所有线路的历史实测统计）—— 兜底
+     * 同分时最后才用探测延迟和线路类型 tiebreak，类型序不再压过速度。
+     */
+    private static final Comparator<Cand> CMP = new Comparator<Cand>() {
+        public int compare(Cand a, Cand b) {
+            // ① 本次实测吞吐（2MB 实拉）：谁快谁赢（规则④）。都 0 才进入下一层。
+            if (a.bps != b.bps) return a.bps > b.bps ? -1 : 1;
+            // ② 历史实测吞吐（真实下载统计）：比「提交耗时」更贴近速度
+            if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
+            // ③ 试提交：云盘线路无直链，提交越快代表该线路对这个种子越热（仅作次要参考）
+            boolean at = a.trialMs >= 0, bt = b.trialMs >= 0;
+            if (at != bt) return at ? -1 : 1;              // 试过的排在没试的前面
+            if (at && a.trialMs != b.trialMs) return a.trialMs < b.trialMs ? -1 : 1;
+            // ③ 历史真实吞吐兜底
+            if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
+            // ④ 历史成功率兜底
+            if (a.histOk != b.histOk) return a.histOk > b.histOk ? -1 : 1;
+            // ⑤ 大小未知的靠后（容量没校验过，风险高于已校验的）
+            if (a.unknownSize != b.unknownSize) return a.unknownSize ? 1 : -1;
+            // ⑥ 探测延迟兜底
+            if (a.probeMs != b.probeMs) return a.probeMs < b.probeMs ? -1 : 1;
+            // ⑦ 完全同分：类型序只作 tiebreak（云端>直连>BT），不再压过速度
+            int ka = kindOf(a.line), kb = kindOf(b.line);
+            if (ka != kb) return ka < kb ? -1 : 1;
+            return a.line.compareTo(b.line);
+        }
+    };
+
+    /**
+     * 对每条云盘线路做一次「试提交」，把结果写回 Cand：
+     * <ul>
+     *   <li>提交失败 + 违规关键词 → 直接排除（规则③）</li>
+     *   <li>提交失败 + 容量关键词 → 直接排除（规则②兜底）</li>
+     *   <li>提交失败其它 → 死种排除（规则①）</li>
+     *   <li>提交成功 → bps 用「1e6/ms」当速度代理，越快的排越前（规则④）</li>
+     * </ul>
+     */
+    /**
+     * 云盘试提交（规则①②③的种子级验证）。
+     * 失败按 kind 分类，写进 dropArr 并移出 live；成功只记 trialMs（不动 bps，量纲不再混淆）。
+     */
+    private static void trialAll(Context ctx, String magnet, List<Cand> live,
+                                 JSONArray dropArr) {
+        if (ctx == null || magnet == null || live.isEmpty()) return;
+        java.util.Iterator<Cand> it = live.iterator();
+        while (it.hasNext()) {
+            Cand c = it.next();
+            // 已经有实测吞吐的（bt/xunlei/webseed 这类直连线路）不用再试
+            if (c.bps > 0) continue;
+            LineTrial.Result r = null;
+            try { r = LineTrial.probe(ctx, c.line, magnet); } catch (Throwable ignore) { }
+            if (r == null) continue;   // 该线路没实现试提交，保持原样
+            if (!r.ok) {
+                if ("temp".equals(r.kind)) {
+                    // 限流/冷却 ≠ 死种：线路保留，只是此轮试提交拿不到 OK
+                    c.note = (c.note == null ? "" : c.note) + "；试提交限流(" + r.reason + ")";
+                    continue;
+                }
+                String kindName = "dead".equals(r.kind) ? "死种"
+                        : "violation".equals(r.kind) ? "违规"
+                        : "full".equals(r.kind) ? "容量" : "未知";
+                // 失败必须留下可查记录，不再静默 remove
+                JSONObject rec = new JSONObject();
+                try {
+                    rec.put("line", c.line);
+                    rec.put("drop", "试提交失败[" + kindName + "] " + r.reason);
+                    dropArr.put(rec);
+                } catch (Throwable ignore) { }
+                if ("dead".equals(r.kind) || "violation".equals(r.kind)
+                        || "full".equals(r.kind) || "auth".equals(r.kind)) {
+                    it.remove();   // 规则①②③ + 账号失效：都下不了，硬排除
+                }
+            } else {
+                c.verified = true;   // 规则①通过：这个种子在该线路提交成功 = 非死种
+                c.trialMs = r.ms;    // 规则④：提交耗时作速度证据（独立字段，不混 bps）
+                c.note = (c.note == null ? "" : c.note) + "；试提交 OK " + r.ms + "ms（非死种）";
+            }
+        }
+    }
+
+    /** 单条线路的一次 2MB 拉取：可被 cancel(true) / kill() 打断，读满 2 秒或 2MB 即停。 */
+    private static final class SpeedTask implements Callable<Long> {
+        private final String url;
+        private final CountDownLatch gate;
+        private final AtomicLong deadline;
+        private volatile HttpURLConnection conn;
+        private volatile long got;
+        private volatile long startAt;
+        private volatile long endAt;
+
+        SpeedTask(String u, CountDownLatch g, AtomicLong d) {
+            url = u;
+            gate = g;
+            deadline = d;
+        }
+
+        public Long call() {
+            try {
+                // 所有任务在同一把发令枪后起跑，尽量让 2 秒窗口重叠
+                gate.await(1500L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return Long.valueOf(0);
+            }
+            HttpURLConnection c = null;
+            InputStream in = null;
+            startAt = System.currentTimeMillis();
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                conn = c;
+                c.setConnectTimeout(2500);
+                c.setReadTimeout(2500);
+                c.setUseCaches(false);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", UA);
+                // 只要前 2MB，既省流量又能真实反映吞吐
+                c.setRequestProperty("Range", RANGE);
+                c.setRequestProperty("Accept-Encoding", "identity");
+                int code = c.getResponseCode();
+                if (code / 100 != 2) {
+                    Log.w(TAG, "speed http " + code + " " + shortUrl());
+                    return Long.valueOf(0);
+                }
+                in = c.getInputStream();
+                byte[] buf = new byte[65536];
+                long limit = deadline.get();
+                while (!Thread.currentThread().isInterrupted()) {
+                    if (System.currentTimeMillis() >= limit) break;
+                    int n = in.read(buf);
+                    if (n <= 0) break;
+                    got += n;
+                    if (got >= SAMPLE) break;
+                }
+            } catch (Throwable t) {
+                // 连接失败 / 被 cancel / 读超时：已读到的字节仍然算数
+            } finally {
+                endAt = System.currentTimeMillis();
+                closeQuietly(in);
+                if (c != null) {
+                    try { c.disconnect(); } catch (Throwable ignore) { }
+                }
+                conn = null;
+            }
+            return Long.valueOf(bpsNow());
+        }
+
+        /** 当前吞吐（B/s），主线程在超时取消后也能安全取值。 */
+        long bpsNow() {
+            long s = startAt;
+            if (s <= 0) return 0;
+            long e = endAt > 0 ? endAt : System.currentTimeMillis();
+            long spent = e - s;
+            if (spent < 1) spent = 1;
+            return got * 1000L / spent;
+        }
+
+        /** 从外部掐断阻塞中的连接，让 read 立刻抛异常退出。 */
+        void kill() {
+            HttpURLConnection c = conn;
+            if (c != null) {
+                try { c.disconnect(); } catch (Throwable ignore) { }
+            }
+        }
+
+        private String shortUrl() {
+            return url.length() > 60 ? url.substring(0, 60) : url;
+        }
+    }
+
+    private static final class SpeedThreadFactory implements ThreadFactory {
+        private final AtomicInteger seq = new AtomicInteger(0);
+
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "rsel2-speed-" + seq.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        }
+    }
+
+    /**
+     * 走完整四步并给出结果。
+     *
+     * <p>参数用 {@code List<?>}：擦除后就是 List，{@code List<LineProbe>} / {@code List<Object>}
+     * 都能直接传（和 RouteSelector.decide 的写法一致，LineProbe 在 smali 里，只能反射读）。</p>
+     *
+     * @param size 文件大小；&lt;=0 表示未知，此时取各 probe.size 的最大值，仍然未知就跳过容量过滤并标注
+     * @return JSONObject：size、kept[{line,note}]、dropped[{line,drop}]、speeds[{line,bps}]、
+     *         picked（最快线路名，没有候选时 "none"）、elapsed_ms
+     */
+    public static JSONObject decide(Context ctx, String magnet, long size, List<?> probes) throws Exception {
+
+        long t0 = System.currentTimeMillis();
+        JSONObject out = new JSONObject();
+        JSONArray keptArr = new JSONArray();
+        JSONArray dropArr = new JSONArray();
+
+        Class<?> pc = Class.forName("com.coretools.magnet.model.LineProbe");
+        Field fLine = pc.getField("line");
+        Field fHit = pc.getField("hit");
+        Field fDetail = fieldOf(pc, "detail");
+        Field fMs = fieldOf(pc, "probeMs");
+        Field fSize = fieldOf(pc, "size");
+        Field fUrls = fieldOf(pc, "urls");
+
+        // 先全部读出来，顺便推断真实大小
+        List<Cand> all = new ArrayList<Cand>();
+        long maxProbeSize = 0;
+        java.util.List<Long> probeSizes = new java.util.ArrayList<Long>();
+        if (probes != null) {
+            for (int i = 0; i < probes.size(); i++) {
+                Object p = probes.get(i);
+                if (p == null) continue;
+                Cand c = new Cand();
+                c.line = strOf(fLine, p);
+                if (c.line.length() == 0) c.line = "?";
+                c.hit = boolOf(fHit, p);
+                c.detail = strOf(fDetail, p);
+                c.probeMs = numOf(fMs, p);
+                long ps = numOf(fSize, p);
+                // 不能用最大值：p2sp / webseed 的索引有时会命中同名但完全不同的
+                // 资源，返回 50GB 这种离谱 size，结果把 2GB 的种子判成"容量不足"，
+                // pikpak(6G)/seedr(2G) 直接被 drop。取中位数更稳。
+                if (ps > 0) { probeSizes.add(ps); }
+                c.url = firstUrl(fUrls, p);
+                all.add(c);
+            }
+        }
+        if (!probeSizes.isEmpty()) {
+            java.util.Collections.sort(probeSizes);
+            maxProbeSize = probeSizes.get(probeSizes.size() / 2);   // 中位数，抗离群值
+        }
+        // 优先用 .torrent 的真实大小：probe 报的 size 各引擎互相矛盾，
+        // 会导致 pikpak(6G)/seedr(2G) 被误判成容量不足而丢弃。
+        Log.i(TAG, "decide ENTER magnet=" + (magnet == null ? "null" : magnet.substring(0, Math.min(60, magnet.length()))));
+        long realSize = 0;
+        try {
+            String hh0 = PikpakPick.hexOf(magnet);
+            Log.i(TAG, "hex=" + hh0 + " len=" + (hh0 == null ? -1 : hh0.length()));
+            if (hh0 != null && hh0.length() == 40) realSize = TorrentCache.realSizeOf(hh0);
+        } catch (Throwable t) {
+            Log.w(TAG, "realSizeOf fail " + t);
+        }
+        long effSize = realSize > 0 ? realSize : (size > 0 ? size : maxProbeSize);
+
+        // ⓪ 全局磁盘门槛：所有线路最终都写同一分区，不够就别开下（原来当成排序键，恒等无意义）
+        boolean diskTooLow = false;
+        long usableAll = usableBytes();
+        if (effSize > 0 && usableAll > 0 && usableAll < effSize * 2L) diskTooLow = true;
+
+        // ⓪ 违规负缓存 → ① 死种 → ② 容量 → ③ 违规
+        final String vHash;
+        { String hh = ""; try { hh = PikpakPick.hexOf(magnet); } catch (Throwable ignore) { } vHash = hh; }
+        List<Cand> live = new ArrayList<Cand>();
+        for (int i = 0; i < all.size(); i++) {
+            Cand c = all.get(i);
+            JSONObject rec = new JSONObject();
+            rec.put("line", c.line);
+            if (vHash.length() == 40) {
+                try {
+                    if (RouteViolation.isBlocked(ctx, c.line, vHash)) {
+                        rec.put("drop", "违规负缓存");
+                        dropArr.put(rec);
+                        continue;
+                    }
+                } catch (Throwable ignore) { }
+            }
+
+            if (!c.hit) {
+                // 线路级判定：BT 无 peer 只说明本机 P2P 拿不到，跟云端能不能秒传无关
+                String why = "bt".equals(c.line) ? "BT 无 peer（不影响云端）"
+                        : (isDiskLine(c.line) ? "直连源不可用" : "云端不可用");
+                // 把线路自己给的 detail 一并记下来，否则只看到「直连源不可用」
+                // 根本分不清是解析失败、step1 无 SHA1、还是 step2 无 URL。
+                if (c.detail != null && c.detail.length() > 0) why = why + " | " + c.detail;
+                rec.put("drop", why);
+                dropArr.put(rec);
+                continue;
+            }
+            // 用户只勾了部分文件：整包源线路（webseed/p2sp）拿不到文件级直链，
+            // 无法只下选中文件 → 直接排除，别假装能选。
+            if (com.coretools.magnet.Settings.partialPick()
+                    && ("webseed".equals(c.line) || "p2sp".equals(c.line))) {
+                rec.put("drop", "该线路不支持只下选中文件");
+                dropArr.put(rec);
+                continue;
+            }
+            Cap cap = capOf(c.line);
+            if (effSize > 0 && cap.maxFree > 0 && effSize > cap.maxFree) {
+                rec.put("drop", "容量不足(" + mb(cap.maxFree) + "MB < " + mb(effSize) + "MB)");
+                dropArr.put(rec);
+                continue;
+            }
+            if (isViolation(c.detail)) {
+                rec.put("drop", "违规资源");
+                dropArr.put(rec);
+                continue;
+            }
+
+            // 哪些线路的 hit 是针对"这个种子"的？只有这三条直连/缓存线真探测了种子
+            // p2sp 的 hit 只是"索引里有条目"，镜像可能已失效，不能算对种子的验证
+            if ("webseed".equals(c.line)) {
+                c.verified = true;
+            }
+            boolean noteAlive = false;
+            try {
+                if ("pikpak".equals(c.line) && doneCached(ctx, magnet)) {
+                    // 这个种子在 pikpak 上有人离线完成过：种子确定活着且能复用，直接给最高优先
+                    c.histBps = Math.max(c.histBps, 50L * 1024 * 1024);
+                    c.verified = true;
+                    noteAlive = true;
+                }
+            } catch (Throwable ignore) { }
+            try { c.secRate = RouteStats.secRate(ctx, c.line); } catch (Throwable ignore) { }
+            try {
+                RouteStats.Stat hst = RouteStats.stat(ctx, c.line);
+                if (hst != null) { c.histBps = hst.medianBps; c.histOk = hst.successRate; c.histSamples = hst.samples; }
+            } catch (Throwable ignore) { }
+
+            StringBuilder note = new StringBuilder(cap.note == null ? "" : cap.note);
+            if (noteAlive) note.append("；该种子在 pikpak 已完成过（可直接复用）");
+            if (!c.verified) note.append("；未针对种子验证（账号有效≠能下）");
+            if (c.histBps > 0) note.append("；历史 ").append(String.format("%.2fMB/s", c.histBps / 1048576.0));
+            if (effSize <= 0 && cap.maxFree > 0) {
+                // 红队指出的致命点：大小未知就跳过容量 = 规则②失效。
+                // 这里不再静默放行，而是标记 unknownSize，排序时压到「容量已验证」的后面。
+                c.unknownSize = true;
+                // 云盘线路在探测阶段不给直链，probeSizes 永远空，effSize 恒为 0。
+                // 于是容量检查从来没生效过：seedr 免费 2GB 却去接 2GB+ 的种子，必现 413。
+                // 保守策略：容量 < 5GB 的线路在大小未知时直接当"高风险"，排到最后。
+                if (cap.maxFree < 5L * 1024 * 1024 * 1024) {
+                    // 大小未知 + 小容量线：无法证明放得下 → 规则② 保守直接不可选
+                    JSONObject drec = new JSONObject();
+                    drec.put("line", c.line);
+                    drec.put("drop", "大小未知，容量无法校验（上限仅 " + mb(cap.maxFree) + "MB）");
+                    dropArr.put(drec);
+                    continue;
+                } else {
+                    note.append("；大小未知，容量未校验（排序降级）");
+                }
+            }
+            // 落盘线路要检查本地磁盘：0 不等于无限
+            c.maxFree = cap.maxFree;
+            if (effSize > 0) {   // 云端也落手机盘，不能只看"是不是直连线路"
+                long usable = usableBytes();
+                if (usable > 0 && usable < effSize * 2L) {   // 下载+合并至少要 2 倍空间
+                    c.diskLow = true;
+                    note.append("；本地磁盘不足(").append(usable / (1024 * 1024)).append("MB)");
+                }
+            }
+            if (c.url.length() == 0) note.append("；无直链，不参与实测，按探测延迟回退");
+            c.note = note.toString();
+            live.add(c);
+        }
+
+        // ④ 并行测速：全部候选同时起跑，2 秒后统一收表
+        runSpeedTest(live);
+        // ④b 云盘试提交：probe 阶段拿不到直链，bps 恒为 0，规则①③完全没生效。
+        //     调一次 add_torrent（只提交不下载，成功后立刻删）能同时得到：
+        //       成功 = 非死种；失败含 copyright = 违规；失败含 quota = 容量
+        //     提交耗时当作速度代理（越快说明这条线路对这个种子越"热"）。
+        trialAll(ctx, magnet, live, dropArr);
+        for (Object o : live) {
+            try {
+                java.lang.reflect.Field fl = o.getClass().getDeclaredField("line");
+                fl.setAccessible(true);
+                Object lineV = fl.get(o);
+                java.lang.reflect.Field fb = o.getClass().getDeclaredField("bps");
+                fb.setAccessible(true);
+                long bpsV = ((Long) fb.get(o)).longValue();
+                java.lang.reflect.Field fh = o.getClass().getDeclaredField("histOk");
+                fh.setAccessible(true);
+                double hokV = ((Double) fh.get(o)).doubleValue();
+                java.lang.reflect.Field fhb = o.getClass().getDeclaredField("histBps");
+                fhb.setAccessible(true);
+                long hbpsV = ((Long) fhb.get(o)).longValue();
+                Log.i(TAG, "cand " + lineV + " bps=" + bpsV + " histOk=" + hokV + " histBps=" + hbpsV);
+            } catch (Throwable ignore) { }
+        }
+        Collections.sort(live, CMP);
+
+        boolean allZero = true;
+        for (int i = 0; i < live.size(); i++) {
+            if (live.get(i).bps > 0) { allZero = false; break; }
+        }
+
+        JSONArray speedArr = new JSONArray();
+        for (int i = 0; i < live.size(); i++) {
+            Cand c = live.get(i);
+            String note = c.note;
+            if (allZero && i == 0) note = note + "；全部无实测吞吐，按历史吞吐/试提交回退";
+
+            JSONObject k = new JSONObject();
+            k.put("line", c.line);
+            k.put("note", note);
+            keptArr.put(k);
+
+            JSONObject s = new JSONObject();
+            s.put("line", c.line);
+            s.put("bps", c.bps);
+            speedArr.put(s);
+        }
+
+        // 一个"针对种子验证过"的候选都没有 = 这批线路全靠账号有效撑，死种风险高
+        boolean anyVerified = false;
+        for (int i = 0; i < live.size(); i++) if (live.get(i).verified) { anyVerified = true; break; }
+        String picked = live.isEmpty() ? "none" : live.get(0).line;
+        long elapsed = System.currentTimeMillis() - t0;
+        out.put("size", effSize);
+        out.put("disk_too_low", diskTooLow);
+        out.put("usable_bytes", usableAll);
+        out.put("kept", keptArr);
+        out.put("dropped", dropArr);
+        out.put("speeds", speedArr);
+        // 记下候选顺序（含 picked 在首位），供下载失败时换线
+        try {
+            java.util.List<String> order = new java.util.ArrayList<String>();
+            if (!live.isEmpty()) order.add(live.get(0).line);
+            for (int i = 0; i < live.size(); i++) {
+                String ln = live.get(i).line;
+                if (!order.contains(ln)) order.add(ln);
+            }
+            String[] arr = order.toArray(new String[0]);
+            lastRanked = arr;
+            try {
+                String h = PikpakPick.hexOf(magnet);
+                if (h.length() == 40) RANKED.put(h, arr);
+            } catch (Throwable ignore) { }
+        } catch (Throwable ignore) { }
+        out.put("picked", picked);
+        out.put("no_verified", !anyVerified && !live.isEmpty());
+        out.put("confidence", anyVerified ? "verified" : (live.isEmpty() ? "none" : "unverified"));
+        out.put("elapsed_ms", elapsed);
+        if (!anyVerified && !live.isEmpty()) {
+            Log.w(TAG, "no verified candidate: 全线路只看账号有效，可能死种");
+        }
+        // 丢弃原因一直是黑盒：只看到 dropped=4，不知道是哪 4 条、为什么。
+        try {
+            Log.i(TAG, "drop detail " + dropArr.toString());
+        } catch (Throwable ignore) { }
+        Log.i(TAG, "decide m=" + (magnet == null ? 0 : magnet.length()) + " size=" + effSize
+                + " kept=" + live.size() + " dropped=" + dropArr.length()
+                + " picked=" + picked + " in " + elapsed + "ms");
+        return out;
+    }
+
+    /**
+     * 并行跑完所有带直链的候选。串行版是 9×2s；这里是同一个 2 秒窗口 + 统一收尾，
+     * 最坏情况也只多等一个连接超时。
+     */
+    private static void runSpeedTest(List<Cand> live) {
+        List<Cand> testable = new ArrayList<Cand>();
+        for (int i = 0; i < live.size(); i++) {
+            Cand c = live.get(i);
+            if (c.url.length() > 4) testable.add(c);
+        }
+        if (testable.isEmpty()) return;
+
+        final CountDownLatch gate = new CountDownLatch(1);
+        final AtomicLong deadline = new AtomicLong(System.currentTimeMillis() + READ_MS);
+        int n = testable.size();
+        ExecutorService pool = Executors.newFixedThreadPool(n, new SpeedThreadFactory());
+        List<SpeedTask> tasks = new ArrayList<SpeedTask>(n);
+        List<Future<Long>> futures = new ArrayList<Future<Long>>(n);
+
+        try {
+            for (int i = 0; i < n; i++) {
+                SpeedTask t = new SpeedTask(testable.get(i).url, gate, deadline);
+                tasks.add(t);
+                futures.add(pool.submit(t));
+            }
+            gate.countDown();
+
+            // 主线程总等待上限：2s 窗口 + 2s 收尾，绝不逐条累加
+            long hardStop = System.currentTimeMillis() + READ_MS + 2000L;
+            for (int i = 0; i < tasks.size(); i++) {
+                SpeedTask t = tasks.get(i);
+                Future<Long> f = futures.get(i);
+                long bps = -1;
+                try {
+                    long left = hardStop - System.currentTimeMillis();
+                    if (left < 1) left = 1;
+                    Long v = f.get(left, TimeUnit.MILLISECONDS);
+                    if (v != null) bps = v.longValue();
+                } catch (Throwable th) {
+                    if (th instanceof InterruptedException) Thread.interrupted();
+                    f.cancel(true);
+                    t.kill();
+                }
+                // 被取消/超时：用量到当前为止的字节数折算，不用 0 一棒打死
+                if (bps < 0) bps = t.bpsNow();
+                if (bps < 0) bps = 0;
+                testable.get(i).bps = bps;
+            }
+        } catch (Throwable th) {
+            Log.w(TAG, "speed test " + th);
+        } finally {
+            gate.countDown();
+            for (int i = 0; i < tasks.size(); i++) {
+                try {
+                    if (!futures.get(i).isDone()) {
+                        futures.get(i).cancel(true);
+                        tasks.get(i).kill();
+                    }
+                } catch (Throwable ignore) { }
+            }
+            pool.shutdownNow();
+            try {
+                pool.awaitTermination(3000L, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignore) { }
+        }
+    }
+
+    // ---------- 反射 / 小工具 ----------
+
+    private static Field fieldOf(Class<?> c, String name) {
+        try {
+            return c.getField(name);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String strOf(Field f, Object o) {
+        if (f == null || o == null) return "";
+        try {
+            Object v = f.get(o);
+            return v == null ? "" : String.valueOf(v);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static boolean boolOf(Field f, Object o) {
+        if (f == null || o == null) return false;
+        try {
+            Object v = f.get(o);
+            return v instanceof Boolean && ((Boolean) v).booleanValue();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static long numOf(Field f, Object o) {
+        if (f == null || o == null) return 0;
+        try {
+            Object v = f.get(o);
+            return v instanceof Number ? ((Number) v).longValue() : 0;
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** urls 是 List<String>，取第一个非空项做测速地址。 */
+    private static String firstUrl(Field f, Object o) {
+        if (f == null || o == null) return "";
+        try {
+            Object v = f.get(o);
+            if (v instanceof List) {
+                List<?> l = (List<?>) v;
+                for (int i = 0; i < l.size(); i++) {
+                    Object u = l.get(i);
+                    if (u == null) continue;
+                    String s = String.valueOf(u).trim();
+                    if (s.length() > 0) return s;
+                }
+            } else if (v instanceof String) {
+                return ((String) v).trim();
+            }
+        } catch (Throwable ignore) { }
+        return "";
+    }
+
+    private static long mb(long bytes) {
+        return bytes / MB;
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) return;
+        try { in.close(); } catch (Throwable ignore) { }
+    }
+
+    /** 供 smali / RouteLab 用：只给探测结果的引用，返回选中那条的 LineProbe 对象。 */
+    public static Object pick(java.util.List<?> probes) {
+        return pick(probes, null, null);
+    }
+
+    public static Object pick(java.util.List<?> probes, Context ctx) {
+        return pick(probes, ctx, null);
+    }
+
+    /** 主入口：必须带 Context 和 magnet —— magnet 为空会导致 RANKED 写不进去、csvOf 永远回退全局。 */
+    public static Object pick(java.util.List<?> probes, Context ctx, String magnet) {
+        try {
+            org.json.JSONObject r = decide(ctx, magnet, 0L, probes);
+            // 磁盘不够就别开下（全局门槛，之前只输出没人用）
+            if (r.optBoolean("disk_too_low", false)) {
+                Log.w(TAG, "disk too low, refuse to start: usable=" + r.optLong("usable_bytes"));
+                return null;
+            }
+            String picked = r.optString("picked", "none");
+            // 诊断：picked 与实际 probe 列表对不上时，这里能一眼看出来
+            StringBuilder sb = new StringBuilder();
+            for (Object p : probes) {
+                String ln = lineOf(p);
+                sb.append(ln.length() == 0 ? "<反射失败>" : ln).append(' ');
+            }
+            Log.i(TAG, "pick picked=" + picked + " in " + r.optLong("elapsed_ms")
+                    + "ms probes=[" + sb.toString().trim() + "]");
+            // 原来是 logRow(null, r)：ctx=null 时写到 /data/local/tmp，
+            // 而 App 的 uid 没权限写那里，导致选路记录全部丢失（0 字节）。
+            logRow(ctx, r);
+            if (!"none".equals(picked)) {
+                for (Object p : probes) if (picked.equals(lineOf(p))) return p;
+            }
+            return null;
+        } catch (Throwable t) {
+            Log.w(TAG, "pick fallback " + t);
+            try {
+                Object router = Class.forName("com.coretools.magnet.engine.MagnetRouter")
+                        .getConstructor().newInstance();
+                // 不再回退到 MagnetRouter.pickBest：它的 PRIORITY 是"直连优先"，与本版"云端优先"相反
+                return null;
+            } catch (Throwable t2) { return null; }
+        }
+    }
+
+    /** 落盘一行（A/B 对比用）。 */
+    public static void logRow(Context ctx, org.json.JSONObject row) {
+        try {
+            java.io.File dir = ctx != null ? ctx.getFilesDir() : new java.io.File("/data/local/tmp");
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(dir, "routeselect2.jsonl"), true);
+            fo.write((row.toString() + "\n").getBytes("UTF-8"));
+            fo.flush();
+            fo.close();
+        } catch (Throwable ignore) { }
+    }
+
+    /** hasDoneTask 结果缓存：同一 hash 10 分钟内只查一次（8 个号各查一次太贵）。 */
+    private static final java.util.Map<String, Boolean> DONE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>();
+    private static final java.util.Map<String, Long> DONE_TS =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static final long DONE_TTL = 10 * 60 * 1000L;
+
+    /**
+     * 只读缓存，不阻塞选路。
+     *
+     * <p>实测 hasDoneTask 要串行查号（每号一次 HTTP），放在选路主路径上会把决定拖到 17-19 秒。
+     * 改成：本次只用缓存值（miss 当 false），后台线程异步预热，下一次选同一个种子就能命中。</p>
+     */
+    /** 候选顺序的逗号串，给 DownloadService 的换线用。 */
+    /** 完整候选（含直连和 BT）：换线时必须用它，不能用 decide 后的 kept，否则 BT 永远到不了。 */
+    /**
+     * 换线用的完整候选：decide 的 kept + 追加直连/BT。
+     *
+     * <p>只补 webseed/p2sp/bt —— 这四条被 decide 丢掉通常只是"当前探测没命中"，
+     * 换线时值得再试一次。而云端线被 drop 是「容量不足/违规」，补回纯属白试
+     * （红队审计：并集等于 FULL_ORDER，集合层面零修复）。</p>
+     */
+    public static String fullCsvOf(String magnet) {
+        String cached = csvOf(magnet);
+        if (cached == null || cached.length() == 0) return FULL_ORDER;
+        StringBuilder sb = new StringBuilder(cached);
+        for (String line : new String[]{"webseed", "p2sp", "bt"}) {
+            if (("," + cached + ",").indexOf("," + line + ",") < 0) {
+                sb.append(',').append(line);
+            }
+        }
+        // 正在跑的那条线必须在候选里：重排/重算后排名表可能没有它，
+        // RetryPlan.next() 找不到就 return null，换线链会断（实测 candidates 没 pikpak）。
+        String cur = RetryPlan.current;
+        if (cur != null && cur.length() > 0
+                && ("," + sb.toString() + ",").indexOf("," + cur + ",") < 0) {
+            sb.insert(0, cur + ",");
+        }
+        return sb.toString();
+    }
+
+    // xunlei 是 P2SP 正式线：实测 4.83MB/s，比纯 BT（0.2-2MB/s）快一个量级。
+    // 放在云盘之后、webseed/p2sp/bt 之前：云盘转存最快，其次是迅雷 P2SP。
+    private static final String FULL_ORDER =
+            "pikpak,terabox,torbox,seedr,cilizhai,xunlei,webseed,p2sp,bt";
+
+    /** 按磁力取候选顺序（多任务并发时用这个，避免串任务）。 */
+    public static String csvOf(String magnet) {
+        try {
+            String h = PikpakPick.hexOf(magnet);
+            String[] arr = RANKED.get(h);
+            if (arr != null && arr.length > 0) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < arr.length; i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(arr[i]);
+                }
+                return sb.toString();
+            }
+        } catch (Throwable ignore) { }
+        return rankedCsv();
+    }
+
+    public static String rankedCsv() {
+        try {
+            String[] arr = lastRanked;
+            if (arr == null || arr.length == 0) {
+                // 没走过 decide（例如强制指定线路）时，用 PRIORITY 兜底，
+                // 否则服务端收到空串会把候选清掉，换线直接失效。
+                return FULL_ORDER;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < arr.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(arr[i]);
+            }
+            return sb.toString();
+        } catch (Throwable t) { return ""; }
+    }
+
+    private static boolean doneCached(Context ctx, final String magnet) {
+        try {
+            final Context fc = ctx;   // 子线程里 ThreadLocal 是空的，必须闭包捕获
+            final String h = PikpakPick.hexOf(magnet);
+            Long ts = DONE_TS.get(h);
+            if (ts != null && System.currentTimeMillis() - ts < DONE_TTL) {
+                Boolean v = DONE_CACHE.get(h);
+                if (v != null) return v;
+            }
+            if (!INFLIGHT.containsKey(h)) {
+                INFLIGHT.put(h, Boolean.TRUE);
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            boolean v = PikpakPick.hasDoneTask(fc, magnet);
+                            DONE_CACHE.put(h, v);
+                            DONE_TS.put(h, System.currentTimeMillis());
+                        } catch (Throwable ignore) {
+                        } finally {
+                            INFLIGHT.remove(h);
+                        }
+                    }
+                }, "done-prefetch").start();
+            }
+        } catch (Throwable ignore) { }
+        return false;
+    }
+
+    private static final java.util.Map<String, Boolean> INFLIGHT =
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>();
+
+
+    /**
+     * 线路类型：0=云端（有服务端缓存，秒传成功即完整）、1=直连（webseed/p2sp）、2=BT。
+     * 用户要求：先试云端，云端都下不了才用纯 BT —— 因为移动网络下 BT 基本没速度。
+     */
+    private static int kindOf(String line) {
+        if (line == null) return 2;
+        if ("pikpak".equals(line) || "terabox".equals(line) || "torbox".equals(line)
+                || "seedr".equals(line) || "cilizhai".equals(line)) return 0;
+        if ("bt".equals(line)) return 2;
+        return 1;
+    }
+
+    /** 这些线路最终写手机磁盘，容量等于本地可用空间。 */
+    private static boolean isDiskLine(String line) {
+        return "bt".equals(line) || "webseed".equals(line) || "p2sp".equals(line);
+    }
+
+    private static long usableBytes() {
+        try {
+            File f = android.os.Environment.getExternalStorageDirectory();
+            if (f == null || !f.exists()) f = new File("/data");
+            return f.getUsableSpace();
+        } catch (Throwable t) { return 0; }
+    }
+
+    /** 与 MagnetRouter.PRIORITY 一致的回退顺序。 */
+    private static final String[] PRIORITY = {
+            "terabox", "pikpak", "torbox", "seedr", "cilizhai",
+            "webseed", "p2sp", "bt"};
+
+    private static int rankOf(String line) {
+        for (int i = 0; i < PRIORITY.length; i++) if (PRIORITY[i].equals(line)) return i;
+        return PRIORITY.length;
+    }
+
+    private static String lineOf(Object p) {
+        try {
+            Object v = p.getClass().getField("line").get(p);
+            return v == null ? "" : String.valueOf(v);
+        } catch (Throwable t) {
+            try {
+                Object v = p.getClass().getField("name").get(p);
+                return v == null ? "" : String.valueOf(v);
+            } catch (Throwable t2) { return ""; }
+        }
+    }
+}

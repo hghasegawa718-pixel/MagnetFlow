@@ -1,0 +1,966 @@
+package com.coretools.magnet;
+
+import android.content.Context;
+import android.util.Log;
+import org.json.JSONObject;
+import org.json.JSONArray;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * 线路「试提交」：用 add_torrent 代替直链测速。
+ *
+ * <p>为什么需要这个：云盘线路在 probe 阶段不给直链，bps 恒为 0，
+ * 于是选路只能靠「账号有效」猜，完全违反用户的三条规则：
+ * <ol>
+ *   <li>死种排除 —— 不知道这个种子在这条线路能不能下</li>
+ *   <li>容量排除 —— .torrent 拿不到大小就跳过了</li>
+ *   <li>违规排除 —— 不提交就看不到违规响应</li>
+ * </ol>
+ *
+ * <p>提交一次 add_torrent（只提交不下载）就能同时拿到：
+ * <ul>
+ *   <li>成功 → 非死种（规则①通过）</li>
+ *   <li>失败 + 响应含 copyright/DMCA/违规 → 违规排除（规则③）</li>
+ *   <li>失败 + 响应含 space/quota/full → 容量排除（规则②兜底）</li>
+ *   <li>提交耗时 ms → 速度代理（规则④：越快越优）</li>
+ * </ul>
+ *
+ * <p>注意：提交成功后必须立刻删掉任务，否则云端会真开始下载，白占配额。
+ */
+final class LineTrial {
+    private static final String TAG = "LineTrial";
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+
+    /** 违规关键词（大小写不敏感）。 */
+    private static final String[] VIOLATION = {
+        "copyright", "dmca", "infring", "violation", "banned",
+        "违规", "侵权", "禁止", "not allowed", "forbidden",
+        "content_blocked", "illegal_content"
+    };
+    /** 容量关键词。 */
+    private static final String[] FULL = {
+        "space", "quota", "full", "no space", "exceed",
+        "空间不足", "容量不足", "quota_exceeded"
+    };
+
+    static final class Result {
+        boolean ok;          // 提交成功 = 非死种
+        String reason;       // 失败原因
+        long ms;             // 提交耗时（速度代理）
+        String kind;         // "dead" / "violation" / "full" / "error"
+    }
+
+    private LineTrial() { }
+
+    /** 对一条线路做试提交。返回 null 表示该线路没有实现试提交。 */
+    static Result probe(Context ctx, String line, String magnet) {
+        if (ctx == null || line == null || magnet == null) return null;
+        try {
+            if ("seedr".equals(line))    return seedr(ctx, magnet);
+            if ("torbox".equals(line))   return torbox(ctx, magnet);
+            if ("pikpak".equals(line))   return pikpak(ctx, magnet);
+            if ("terabox".equals(line))  return terabox(ctx, magnet);
+            if ("xunlei".equals(line))   return xunlei(ctx, magnet);
+            if ("cilizhai".equals(line)) return cilizhai(ctx, magnet);
+        } catch (Throwable t) {
+            Log.w(TAG, line + " trial " + t);
+            Result r = new Result(); r.kind = "error"; r.reason = String.valueOf(t); return r;
+        }
+        return null;
+    }
+
+    // ---------- seedr ----------
+    private static Result seedr(Context ctx, String magnet) throws Exception {
+        String tok = firstToken(ctx, "seedr_accounts.jsonl", "token");
+        if (tok == null) {
+            // seedr 账号文件只有 email/password（没有 token）→ 用 SeedrV1.login 换一个
+            String em = firstToken(ctx, "seedr_accounts.jsonl", "email");
+            String pw = firstToken(ctx, "seedr_accounts.jsonl", "password");
+            if (em != null && pw != null) {
+                try {
+                    Class<?> c = Class.forName("com.coretools.magnet.SeedrV1");
+                    java.lang.reflect.Method m = c.getDeclaredMethod("login", String.class, String.class);
+                    m.setAccessible(true);
+                    tok = (String) m.invoke(null, em, pw);
+                } catch (Throwable t) { Log.w(TAG, "seedr login " + t); }
+            }
+        }
+        if (tok == null) return null;
+        Result r = new Result(); long t0 = System.currentTimeMillis();
+        String body = "torrent_magnet=" + enc(magnet) + "&folder_id=0";
+        // Seedr 官方 V1（oauth_test/resource.php），旧的 /api/v0.1/func= 已 404
+        String resp = postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
+                + enc(tok) + "&func=add_torrent", body, null);
+        r.ms = System.currentTimeMillis() - t0;
+        android.util.Log.i("LineTrial", "seedr resp=" + (resp == null ? "null" : resp.substring(0, Math.min(600, resp.length()))));
+        if (resp == null) { r.kind = "error"; r.reason = "no resp"; return r; }
+        JSONObject j = new JSONObject(resp);
+        long id = j.optLong("user_torrent_id", -1);
+        android.util.Log.i("LineTrial", "seedr keys=" + j.keys().hasNext()
+                + " success=" + j.optBoolean("success", false) + " utid=" + id
+                + " wt=" + (j.optJSONObject("wt") != null));
+        // 新版返回 {"wt":{...id...}}（没有 success/user_torrent_id）→ 认 wt.id 为受理成功
+        JSONObject wt = j.optJSONObject("wt");
+        if (id <= 0 && wt != null) id = wt.optLong("id", -1);
+        r.ok = id > 0 && (j.optBoolean("success", false) || wt != null);
+        if (r.ok) {
+            speedProbeSeedr(ctx, tok, magnet, id);
+        } else {
+            classify(r, resp);
+        }
+        return r;
+    }
+
+    /** seedr 试提交成功后异步测速：等转存→找最大文件→fetch_file 直链→Range 2MB→bps→删 torrent。 */
+    private static void speedProbeSeedr(final Context ctx, final String tok,
+            final String magnet, final long userTorrentId) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Class<?> c = Class.forName("com.coretools.magnet.SeedrV1");
+                    java.lang.reflect.Method mh = c.getDeclaredMethod("hashOf", String.class);
+                    mh.setAccessible(true);
+                    String hash = (String) mh.invoke(null, magnet);
+                    // 自己轮询 90 秒（SeedrV1.waitForFolder 是 10 分钟，会把 2GB 账号占死 → 413）
+                    java.lang.reflect.Method mApi = c.getDeclaredMethod("callApi",
+                            String.class, String.class, String.class);
+                    mApi.setAccessible(true);
+                    String folderId = null;
+                    long deadline = System.currentTimeMillis() + 90000L;
+                    while (System.currentTimeMillis() < deadline && folderId == null) {
+                        Thread.sleep(5000);
+                        JSONObject d = (JSONObject) mApi.invoke(null, tok, "list_contents",
+                                "content_type=folder&content_id=0");
+                        if (d == null) continue;
+                        JSONArray folders = d.optJSONArray("folders");
+                        if (folders == null) continue;
+                        for (int i = 0; i < folders.length(); i++) {
+                            JSONObject f = folders.optJSONObject(i);
+                            if (f == null) continue;
+                            String nm = f.optString("name", "");
+                            if (nm.length() == 0) continue;
+                            boolean match = nm.equalsIgnoreCase(hash) || nm.toLowerCase().contains(hash);
+                            if (!match) {
+                                // seedr 的 folder 名是种子标题（不是 infohash）→ 用 magnet 的 dn 来匹配
+                                String dn = dnOf(magnet);
+                                if (dn != null && dn.length() > 1) {
+                                    String nl = nm.toLowerCase(), tl = dn.toLowerCase();
+                                    match = nl.equals(tl) || nl.contains(tl) || tl.contains(nl);
+                                }
+                            }
+                            if (match) {
+                                folderId = String.valueOf(f.optLong("id", 0));
+                                break;
+                            }
+                        }
+                    }
+                    String fileId = null;
+                    if (folderId != null) {
+                        java.lang.reflect.Method mf = c.getDeclaredMethod("findLargestFile",
+                                String.class, String.class);
+                        mf.setAccessible(true);
+                        fileId = (String) mf.invoke(null, tok, folderId);
+                    }
+                    String url = "";
+                    if (fileId != null) {
+                        java.lang.reflect.Method mfetch = c.getDeclaredMethod("fetchFile",
+                                String.class, String.class);
+                        mfetch.setAccessible(true);
+                        JSONObject info = (JSONObject) mfetch.invoke(null, tok, fileId);
+                        if (info != null) url = info.optString("url", "");
+                    }
+                    long bps = url.length() > 0 ? rangeSpeed(url) : 0L;
+                    if (bps > 0) {
+                        RouteStats.record(ctx, "seedr", bps, 1000L, true);
+                        android.util.Log.i("LineTrial", "seedr speed bps=" + bps);
+                    } else {
+                        android.util.Log.i("LineTrial", "seedr speed probe no link/no data");
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("LineTrial", "speedProbeSeedr " + t);
+                } finally {
+                    try { postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
+                            + enc(tok) + "&func=delete_torrent",
+                            "torrent_id=" + userTorrentId, null); } catch (Throwable ignore) { }
+                }
+            }
+        }, "sd-speed").start();
+    }
+
+    // ---------- torbox ----------
+    /** 多号轮换：免费层每号每日加种配额极低（一次后 429 COOLDOWN），
+     *  429/冷却(temp) 换下一个号；BAD_TOKEN 先 refresh 再重试，还不行换号。 */
+    private static Result torbox(Context ctx, String magnet) throws Exception {
+        java.util.List<java.util.Map<String, String>> accs = readAccounts(ctx, "torbox_accounts.jsonl");
+        if (accs.isEmpty()) return null;
+        Result last = null;
+        for (java.util.Map<String, String> a : accs) {
+            String at = a.get("access_token");
+            if (at == null || at.length() < 10) continue;
+            Result r = tryTorbox(ctx, magnet, at);
+            if (r != null && "auth".equals(r.kind)) {
+                // token 过期/失效：先用 refresh_token 续期再试一次
+                try {
+                    if (TorboxHttpReg.refresh(a)) {
+                        String nat = a.get("access_token");
+                        if (ctx != null && nat != null && nat.length() > 20) {
+                            TokenStore.save(ctx, "torbox", a.get("email"), nat, a.get("refresh_token"));
+                        }
+                        Log.i("LineTrial", "torbox auth -> refresh 重试 " + mask(a.get("email")));
+                        r = tryTorbox(ctx, magnet, nat);
+                    }
+                } catch (Throwable t) { Log.w("LineTrial", "torbox refresh " + t); }
+            }
+            if (r == null) continue;
+            last = r;
+            if (r.ok || "dead".equals(r.kind) || "violation".equals(r.kind)
+                    || "full".equals(r.kind)) return r;
+            Log.i("LineTrial", "torbox " + r.kind + "(" + r.reason + ") -> 换下一个号");
+        }
+        return last;
+    }
+
+    private static String mask(String email) {
+        if (email == null || email.length() < 6) return "?";
+        return email.substring(0, 3) + "…" + email.substring(email.indexOf('@'));
+    }
+
+    /** 读账号文件整行（email/password/access_token/refresh_token 全字段）。 */
+    private static java.util.List<java.util.Map<String, String>> readAccounts(Context ctx, String file) {
+        java.util.List<java.util.Map<String, String>> out = new java.util.ArrayList<java.util.Map<String, String>>();
+        try {
+            java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "accounts"), file);
+            if (!f.exists()) return out;
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            String ln;
+            while ((ln = br.readLine()) != null) {
+                ln = ln.trim();
+                if (ln.length() < 2 || ln.charAt(0) != '{') continue;
+                try {
+                    org.json.JSONObject o = new org.json.JSONObject(ln);
+                    java.util.Map<String, String> m = new java.util.HashMap<String, String>();
+                    java.util.Iterator<String> it = o.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        m.put(k, String.valueOf(o.opt(k)));
+                    }
+                    out.add(m);
+                } catch (Throwable ignore) { }
+            }
+            br.close();
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
+    private static Result tryTorbox(Context ctx, String magnet, String at) throws Exception {
+        Result r = new Result(); long t0 = System.currentTimeMillis();
+        String boundary = "----dsh" + System.nanoTime();
+        StringBuilder sb = new StringBuilder();
+        sb.append("--").append(boundary).append("\r\n");
+        sb.append("Content-Disposition: form-data; name=\"magnet\"\r\n\r\n");
+        sb.append(magnet).append("\r\n");
+        sb.append("--").append(boundary).append("--\r\n");
+        byte[] body = sb.toString().getBytes(UTF8);
+        String resp = postRaw("https://api.torbox.app/v1/api/torrents/createtorrent", body,
+                "multipart/form-data; boundary=" + boundary, "Bearer " + at, null);
+        r.ms = System.currentTimeMillis() - t0;
+        android.util.Log.i("LineTrial", "torbox resp=" + (resp == null ? "null" : resp.substring(0, Math.min(200, resp.length()))));
+        if (resp == null) { r.kind = "error"; r.reason = "no resp"; return r; }
+        JSONObject j = new JSONObject(resp);
+        r.ok = j.optBoolean("success", false) && j.optJSONObject("data") != null;
+        if (r.ok) {
+            long tid = j.optJSONObject("data").optLong("torrent_id", j.optJSONObject("data").optLong("id", -1));
+            if (tid > 0) speedProbeTorbox(ctx, at, tid);
+        } else {
+            classify(r, resp);
+        }
+        return r;
+    }
+
+    /** torbox 试提交成功后异步测速：等 cached/已完成 → requestdl 直链 → Range 2MB → bps → 删任务。 */
+    private static void speedProbeTorbox(final Context ctx, final String token, final long tid) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String fileId = null;
+                    long deadline = System.currentTimeMillis() + 60000L;
+                    while (System.currentTimeMillis() < deadline && fileId == null) {
+                        Thread.sleep(5000);
+                        Map<String, String> h = new HashMap<String, String>();
+                        h.put("Authorization", "Bearer " + token);
+                        String text = getJson("https://api.torbox.app/v1/api/torrents/mylist?id=" + tid
+                                + "&bypass_cache=true", h);
+                        if (text == null) continue;
+                        JSONObject d = new JSONObject(text).optJSONObject("data");
+                        if (d == null) continue;
+                        String st = d.optString("download_state", "");
+                        double pg = d.optDouble("download_progress", 0);
+                        boolean ready = "cached".equalsIgnoreCase(st) || "completed".equalsIgnoreCase(st)
+                                || "uploading".equalsIgnoreCase(st) || pg >= 1.0;
+                        if (!ready) continue;
+                        JSONArray files = d.optJSONArray("files");
+                        if (files == null) continue;
+                        long best = -1;
+                        for (int i = 0; i < files.length(); i++) {
+                            JSONObject f = files.optJSONObject(i);
+                            if (f == null) continue;
+                            String nm = f.optString("name", "").toLowerCase();
+                            if (nm.endsWith(".jpg") || nm.endsWith(".png") || nm.endsWith(".nfo")) continue;
+                            long sz = f.optLong("size", 0);
+                            if (sz > best) { best = sz; fileId = String.valueOf(f.optLong("id", 0)); }
+                        }
+                    }
+                    if (fileId != null) {
+                        String u = "https://api.torbox.app/v1/api/torrents/requestdl?token="
+                                + java.net.URLEncoder.encode(token, "UTF-8") + "&torrent_id=" + tid
+                                + "&file_id=" + java.net.URLEncoder.encode(fileId, "UTF-8");
+                        Map<String, String> h = new HashMap<String, String>();
+                        h.put("Authorization", "Bearer " + token);
+                        String text = getJson(u, h);
+                        String url = "";
+                        if (text != null) {
+                            JSONObject o = new JSONObject(text);
+                            if (o.optBoolean("success", false)) url = o.optString("data", "");
+                        }
+                        long bps = url.length() > 10 ? rangeSpeed(url) : 0L;
+                        if (bps > 0) {
+                            RouteStats.record(ctx, "torbox", bps, 1000L, true);
+                            android.util.Log.i("LineTrial", "torbox speed bps=" + bps);
+                        } else {
+                            android.util.Log.i("LineTrial", "torbox speed probe no link/no data");
+                        }
+                    } else {
+                        android.util.Log.i("LineTrial", "torbox speed probe: not ready in 60s");
+                    }
+                    try { postRaw("https://api.torbox.app/v1/api/torrents/controltorrent",
+                            ("{\"torrent_id\":" + tid + ",\"operation\":\"delete\"}").getBytes(UTF8),
+                            "application/json", "Bearer " + token, null); } catch (Throwable ignore) { }
+                } catch (Throwable t) { android.util.Log.w("LineTrial", "speedProbeTorbox " + t); }
+            }
+        }, "tb-speed").start();
+    }
+
+    // ---------- pikpak ----------
+    /** 解 JWT 的 aud（判断 Web/PC profile）。 */
+    private static String audOf(String jwt) {
+        try {
+            String[] ps = jwt.split("\\.");
+            if (ps.length < 2) return null;
+            String p = ps[1];
+            while (p.length() % 4 != 0) p += "=";
+            byte[] raw = android.util.Base64.decode(p, android.util.Base64.URL_SAFE);
+            return new JSONObject(new String(raw, "UTF-8")).optString("aud", null);
+        } catch (Throwable t) { return null; }
+    }
+
+    private static Result pikpak(Context ctx, String magnet) throws Exception {
+        java.util.List<String> toks = allTokens(ctx, "pikpak_accounts.jsonl", "access_token");
+        if (toks.isEmpty()) return null;
+        Result last = null;
+        for (int ti = 0; ti < toks.size() && ti < 12; ti++) {
+            Result r = pikpakOne(ctx, toks.get(ti), magnet);
+            if (r != null && r.ok) return r;
+            last = r;
+            if (r != null && !("full".equals(r.kind) || "temp".equals(r.kind) || "auth".equals(r.kind))) return r;
+        }
+        return last;
+    }
+
+    private static Result pikpakOne(Context ctx, String tok, String magnet) throws Exception {
+        Result r = new Result(); long t0 = System.currentTimeMillis();
+        JSONObject b = new JSONObject();
+        b.put("kind", "drive#file");
+        b.put("upload_type", "UPLOAD_TYPE_URL");
+        JSONObject u = new JSONObject();
+        u.put("url", magnet);
+        b.put("url", u);
+        b.put("folder_type", "DOWNLOAD");
+        b.put("parent_id", "");
+        String aud = audOf(tok);
+        boolean pc = aud != null && aud.contains("YvtoWO6GNHiuCl7x");
+        String cid = pc ? "YvtoWO6GNHiuCl7x" : "YUMx5nI8ZU8Ap8pm";
+        String dev = pc ? PkSign.deviceId() : PkSign.deviceId();
+        Map<String, String> hdr = new HashMap<String, String>();
+        hdr.put("Authorization", "Bearer " + tok);
+        String cap;
+        if (pc) {
+            cap = PoolMaint.pkCaptchaPc("POST:/drive/v1/files", dev, PkSign.userIdOf(tok));
+            hdr.put("X-Client-Id", cid);
+            hdr.put("X-Client-Version", "2.16.1.5956");
+            hdr.put("X-Protocol-Version", "301");
+            hdr.put("User-Agent", PoolMaint.PC_UA);
+        } else {
+            String uid = PkSign.userIdOf(tok);
+            cap = PkSign.tokenFor("POST:/drive/v1/files", tok, uid);
+            if (uid != null && uid.length() > 0) hdr.put("X-User-Id", uid);
+        }
+        if (cap != null) hdr.put("X-Captcha-Token", cap);
+        if (dev != null && dev.length() > 0) hdr.put("X-Device-Id", dev);
+        String resp = postJson("https://api-drive.mypikpak.com/drive/v1/files?client_id=" + cid,
+                b.toString(), null, hdr);
+        r.ms = System.currentTimeMillis() - t0;
+        android.util.Log.i("LineTrial", "pikpak aud=" + aud + " pc=" + pc + " cap="
+                + (cap == null ? -1 : cap.length()) + " resp="
+                + (resp == null ? "null" : resp.substring(0, Math.min(140, resp.length()))));
+        if (resp == null) { r.kind = "error"; r.reason = "no resp"; return r; }
+        JSONObject j = new JSONObject(resp);
+        r.ok = j.optString("id", "").length() > 0 || j.optJSONObject("task") != null;
+        if (!r.ok) classify(r, resp);
+        if (r.ok) {
+            try {
+                JSONObject t = j.optJSONObject("task");
+                String tid = t == null ? "" : t.optString("id", "");
+                if (tid.length() > 0) {
+                    // 正确回收配额：DELETE /drive/v1/tasks?task_ids=..&delete_files=true
+                    // (files:batchDelete 要的是 FILE id；传 task.id 不生效 → 6GB 一直占着)
+                    String du = "https://api-drive.mypikpak.com/drive/v1/tasks?task_ids="
+                            + java.net.URLEncoder.encode(tid, "UTF-8")
+                            + "&delete_files=true&client_id=" + cid;
+                    Map<String, String> dh = new HashMap<String, String>(hdr);
+                    String dcap;
+                    if (pc) {
+                        dcap = PoolMaint.pkCaptchaPc("DELETE:/drive/v1/tasks", dev, PkSign.userIdOf(tok));
+                    } else {
+                        dcap = PkSign.tokenFor("DELETE:/drive/v1/tasks", tok, PkSign.userIdOf(tok));
+                    }
+                    if (dcap != null) dh.put("X-Captcha-Token", dcap);
+                    // 不再立刻删：先异步等任务完成→取直链→Range 2MB 测真实 bps（规则④）
+                    // → RouteStats 写 histBps → 再 delete_files=true 释放配额。
+                    speedProbePikpak(ctx, tok, dev, cid, pc, hdr, tid, PkSign.userIdOf(tok));
+                }
+            } catch (Throwable ignore) { }
+        }
+        return r;
+    }
+
+    /** TeraBox 试提交：反射复用 TeraboxEngine 的 add_task（/rest/2.0/services/cloud_dl）。 */
+    private static Result terabox(Context ctx, String magnet) throws Exception {
+        Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
+        java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
+        java.util.List<?> tbPool = (java.util.List<?>) pool.get("terabox");
+        if (tbPool == null || tbPool.isEmpty()) return null;
+        Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
+        Result last = null;
+        int n = Math.min(tbPool.size(), 12);
+        for (int ci = 0; ci < n; ci++) {
+            Result r = new Result(); long t0 = System.currentTimeMillis();
+            try {
+                Object engine = c.getConstructor().newInstance();
+                c.getMethod("setCredentialPool", java.util.List.class).invoke(engine, tbPool);
+                java.lang.reflect.Method apply = c.getDeclaredMethod("applyCred", int.class);
+                apply.setAccessible(true);
+                Object applied = apply.invoke(engine, ci);
+                if (!Boolean.TRUE.equals(applied)) continue;
+                java.lang.reflect.Method common = c.getDeclaredMethod("common");
+                common.setAccessible(true);
+                java.util.Map<String, String> q = (java.util.Map<String, String>) common.invoke(engine);
+                java.lang.reflect.Method postForm = c.getDeclaredMethod("postForm", String.class,
+                        java.util.Map.class, java.util.Map.class);
+                postForm.setAccessible(true);
+                java.util.Map<String, String> form = new java.util.LinkedHashMap<String, String>();
+                form.put("method", "add_task");
+                form.put("type", "4");
+                form.put("task_from", "1");
+                form.put("source_url", magnet);
+                form.put("selected_idx", "1");
+                form.put("save_path", "/Remote Upload");
+                form.put("timeout", "86400000");
+                Object resp = postForm.invoke(engine, "/rest/2.0/services/cloud_dl", q, form);
+                r.ms = System.currentTimeMillis() - t0;
+                java.lang.reflect.Field fb = resp.getClass().getDeclaredField("body");
+                fb.setAccessible(true);
+                String body = String.valueOf(fb.get(resp));
+                JSONObject j = new JSONObject(body);
+                r.ok = j.optLong("task_id", 0) > 0 || j.optInt("errno", -1) == 0;
+                if (!r.ok) classify(r, body);
+            } catch (Throwable t) {
+                r.kind = "error"; r.reason = String.valueOf(t);
+            }
+            if (r.ok) {
+                speedProbeTerabox(ctx, magnet);
+                return r;
+            }
+            last = r;
+        }
+        return last;
+    }
+
+    /** terabox 试提交成功后异步测速：复用 TeraboxEngine.resolve() 拿 dlink → Range 2MB → bps。 */
+    private static void speedProbeTerabox(final Context ctx, final String magnet) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
+                    java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
+                    java.util.List<?> tbPool = (java.util.List<?>) pool.get("terabox");
+                    if (tbPool == null || tbPool.isEmpty()) return;
+                    Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
+                    Object engine = c.getConstructor().newInstance();
+                    c.getMethod("setCredentialPool", java.util.List.class).invoke(engine, tbPool);
+                    java.lang.reflect.Method apply = c.getDeclaredMethod("applyCred", int.class);
+                    apply.setAccessible(true);
+                    apply.invoke(engine, 0);
+                    java.lang.reflect.Method mres = c.getDeclaredMethod("resolve", String.class);
+                    mres.setAccessible(true);
+                    java.util.List<?> files = (java.util.List<?>) mres.invoke(engine, magnet);
+                    if (files != null && !files.isEmpty()) {
+                        Object f = files.get(0);
+                        java.lang.reflect.Field fd = f.getClass().getDeclaredField("dlink");
+                        fd.setAccessible(true);
+                        String dlink = (String) fd.get(f);
+                        long bps = dlink != null && dlink.length() > 10 ? rangeSpeed(dlink) : 0L;
+                        if (bps > 0) {
+                            RouteStats.record(ctx, "terabox", bps, 1000L, true);
+                            android.util.Log.i("LineTrial", "terabox speed bps=" + bps);
+                        } else {
+                            android.util.Log.i("LineTrial", "terabox speed probe no link/no data");
+                        }
+                    } else {
+                        android.util.Log.i("LineTrial", "terabox speed probe: resolve empty");
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("LineTrial", "speedProbeTerabox " + t);
+                }
+            }
+        }, "tbx-speed").start();
+    }
+
+    // ---------- cilizhai ----------
+    /**
+     * 磁力宅种子级试提交：调 cloud/up_magnet_520 预检（不真正入库，不占容量）。
+     * 返回 filename/filesize 或 fast_transfer → 非死种；否则按关键词 classify。
+     */
+    private static Result cilizhai(Context ctx, String magnet) throws Exception {
+        String h = com.coretools.magnet.PikpakPick.hexOf(magnet);
+        if (h == null || h.length() != 40) return null;
+        java.util.List<String> toks = allTokens(ctx, "cilizhai_accounts.jsonl", "token");
+        if (toks.isEmpty()) return null;
+        Result last = null;
+        for (int i = 0; i < toks.size() && i < 4; i++) {
+            Result r = new Result(); long t0 = System.currentTimeMillis();
+            try {
+                org.json.JSONObject pre = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
+                        "cloud/up_magnet_520", new String[]{"btih", h, "source", ""});
+                r.ms = System.currentTimeMillis() - t0;
+                if (pre == null) { r.kind = "error"; r.reason = "no resp"; }
+                else if (pre.optString("filename", "").length() > 0 || pre.optLong("filesize", 0) > 0) {
+                    r.ok = true;
+                } else {
+                    classify(r, pre.toString());
+                }
+            } catch (Throwable t) { r.kind = "error"; r.reason = String.valueOf(t); }
+            if (r.ok) {
+                speedProbeCilizhai(ctx, toks.get(i), h);
+                return r;
+            }
+            last = r;
+        }
+        return last;
+    }
+
+    /** cilizhai 试提交成功后异步测速：add_magnet_5329 拿 fid → tryDownloadAction/highResUri 直链 → Range 2MB。 */
+    private static void speedProbeCilizhai(final Context ctx, final String tok, final String btih) {
+        new Thread(new Runnable() {
+            public void run() {
+                long fid = 0;
+                try {
+                    JSONObject add = com.coretools.magnet.CilizhaiV1.callPublic(tok,
+                            "cloud/add_magnet_5329", new String[]{"btih", btih, "path", "/"});
+                    fid = add == null ? 0 : add.optLong("fid", 0);
+                    android.util.Log.i("LineTrial", "cilizhai speed add fid=" + fid);
+                    if (fid > 0) {
+                        Class<?> c = Class.forName("com.coretools.magnet.CilizhaiV1");
+                        java.lang.reflect.Method m = c.getDeclaredMethod("tryDownloadAction",
+                                String.class, long.class);
+                        m.setAccessible(true);
+                        String url = (String) m.invoke(null, tok, fid);
+                        if (url == null || url.length() < 10) {
+                            java.lang.reflect.Method m2 = c.getDeclaredMethod("highResUri",
+                                    String.class, long.class);
+                            m2.setAccessible(true);
+                            url = (String) m2.invoke(null, tok, fid);
+                        }
+                        long bps = url != null && url.length() > 10 ? rangeSpeed(url) : 0L;
+                        if (bps > 0) {
+                            RouteStats.record(ctx, "cilizhai", bps, 1000L, true);
+                            android.util.Log.i("LineTrial", "cilizhai speed bps=" + bps);
+                        } else {
+                            android.util.Log.i("LineTrial", "cilizhai speed probe no link/no data");
+                        }
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("LineTrial", "speedProbeCilizhai " + t);
+                } finally {
+                    if (fid > 0) {
+                        try {
+                            Class<?> c2 = Class.forName("com.coretools.magnet.CilizhaiV1");
+                            java.lang.reflect.Method mp = c2.getDeclaredMethod("purgeFid",
+                                    String.class, long.class);
+                            mp.setAccessible(true);
+                            mp.invoke(null, tok, fid);
+                        } catch (Throwable ignore) { }
+                    }
+                }
+            }
+        }, "clz-speed").start();
+    }
+
+    // ---------- xunlei ----------
+    /**
+     * 迅雷种子级试提交：createBtMagnetTask 建任务并轮询 ~10 秒。
+     * 拿到元数据(mFileSize)/字节(mDownloadSize)/status==2 → 非死种；
+     * err 非 0 或 status 3/4 → 死种；10 秒内没结论 → temp（保留，不判死）。
+     */
+    private static Result xunlei(Context ctx, String magnet) throws Exception {
+        Class<?> c = Class.forName("com.coretools.magnet.line.XunleiEngine");
+        java.lang.reflect.Method init = c.getDeclaredMethod("ensureInit", Context.class);
+        init.setAccessible(true);
+        Object okObj = init.invoke(null, ctx);
+        Log.i("LineTrial", "xunlei trial called init=" + okObj);
+        if (!Boolean.TRUE.equals(okObj)) return null;
+        java.lang.reflect.Field fl = c.getDeclaredField("loaderCtx");
+        fl.setAccessible(true);
+        com.xunlei.downloadlib.XLLoader loader =
+                (com.xunlei.downloadlib.XLLoader) fl.get(null);
+        if (loader == null) loader = new com.xunlei.downloadlib.XLLoader();
+
+        Result r = new Result(); long t0 = System.currentTimeMillis();
+        String dir = new java.io.File(ctx.getFilesDir(), "xtrial").getAbsolutePath();
+        new java.io.File(dir).mkdirs();
+        String fn = "xtrial_" + (System.currentTimeMillis() % 1000000L);
+        com.xunlei.downloadlib.parameter.GetTaskId id =
+                new com.xunlei.downloadlib.parameter.GetTaskId();
+        int code = loader.createBtMagnetTask(magnet, dir, fn, id);
+        Log.i("LineTrial", "xunlei createBtMagnetTask code=" + code);
+        r.ms = System.currentTimeMillis() - t0;
+        if (code != 0 && code != 0x2328) {
+            r.kind = "dead"; r.reason = "xunlei createBtMagnetTask code=" + code;
+            return r;
+        }
+        long tid = id.getTaskId();
+        if (tid <= 0) { r.kind = "dead"; r.reason = "xunlei taskId invalid"; return r; }
+        loader.startTask(tid, false);
+        com.xunlei.downloadlib.parameter.XLTaskInfo info =
+                new com.xunlei.downloadlib.parameter.XLTaskInfo();
+        boolean alive = false; int st = 0; int err = 0;
+        for (int i = 0; i < 8; i++) {
+            int q = loader.getTaskInfo(tid, 0, info);
+            st = info.mTaskStatus; err = info.mErrorCode;
+            if (err != 0) break;
+            if (info.mFileSize > 0 || info.mDownloadSize > 0 || st == 2) { alive = true; break; }
+            if (st == 3 || st == 4) break;
+            Thread.sleep(1200);
+        }
+        try { loader.stopTask(tid); loader.releaseTask(tid); } catch (Throwable ignore) { }
+        r.ms = System.currentTimeMillis() - t0;
+        if (alive) { r.ok = true; }
+        else if (err != 0 || st == 3 || st == 4) {
+            r.kind = "dead"; r.reason = "xunlei status=" + st + " err=" + err;
+        } else {
+            r.kind = "temp"; r.reason = "xunlei 10s 未见元数据";
+        }
+        return r;
+    }
+
+    // ---------- 分类 ----------
+    private static void classify(Result r, String resp) {
+        String low = resp.toLowerCase();
+        // token 过期/无效 ≠ 死种，单独归 auth，不污染死种记录
+        if (low.contains("bad_token") || low.contains("unauthorized")
+                || low.contains("unauthenticated") || low.contains("invalid_grant")
+                || low.contains("token_expired") || low.contains("token expired")) {
+            r.kind = "auth";
+            r.reason = "账号失效: " + resp.substring(0, Math.min(60, resp.length()));
+            return;
+        }
+        for (String k : VIOLATION) {
+            if (low.contains(k)) { r.kind = "violation"; r.reason = "违规: " + k; return; }
+        }
+        for (String k : FULL) {
+            if (low.contains(k)) { r.kind = "full"; r.reason = "容量: " + k; return; }
+        }
+        // TeraBox 36001 / "Param error" 是接口参数层面的错，不等于种子死活
+        // （同一磁力有时 OK、有时 36001）→ 不能直接判死种
+        if (low.contains("\"error_code\":36001") || low.contains("param error")) {
+            r.kind = "temp";
+            r.reason = "接口 Param error(36001)";
+            return;
+        }
+        // 限流/冷却/每日限额 ≠ 死种 —— 只是暂时不可用，线路仍应可选
+        if (low.contains("cooldown") || low.contains("limit") || low.contains("too many")
+                || low.contains("rate") || low.contains("try again later")) {
+            r.kind = "temp";
+            r.reason = "限流/冷却: " + resp.substring(0, Math.min(60, resp.length()));
+            return;
+        }
+        r.kind = "dead"; r.reason = "提交失败: " + resp.substring(0, Math.min(80, resp.length()));
+    }
+
+    // ---------- HTTP ----------
+    private static java.util.List<String> allTokens(Context ctx, String file, String key) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        try {
+            java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "accounts"), file);
+            if (!f.exists()) return out;
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            String ln;
+            while ((ln = br.readLine()) != null) {
+                if (ln.trim().length() == 0) continue;
+                try {
+                    String t = new JSONObject(ln).optString(key, "");
+                    if (t != null && t.length() > 10) out.add(t);
+                } catch (Throwable ignore) { }
+            }
+            br.close();
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
+    private static String firstToken(Context ctx, String file, String key) {
+        try {
+            java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "accounts"), file);
+            if (!f.exists()) return null;
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            String ln;
+            while ((ln = br.readLine()) != null) {
+                if (ln.trim().length() == 0) continue;
+                try {
+                    String t = new JSONObject(ln).optString(key, "");
+                    if (t != null && t.length() > 10) { br.close(); return t; }
+                } catch (Throwable ignore) { }
+            }
+            br.close();
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
+    private static String enc(String s) {
+        try { return java.net.URLEncoder.encode(s, "UTF-8"); } catch (Throwable t) { return s; }
+    }
+
+    private static String postForm(String url, String body, String auth) throws Exception {
+        return postRaw(url, body.getBytes(UTF8), "application/x-www-form-urlencoded", auth, null);
+    }
+
+    private static String postJson(String url, String json, String auth) throws Exception {
+        return postRaw(url, json.getBytes(UTF8), "application/json", auth, null);
+    }
+
+    private static String postJson(String url, String json, String auth,
+                                   Map<String, String> extra) throws Exception {
+        return postRaw(url, json.getBytes(UTF8), "application/json", auth, extra);
+    }
+
+    private static String getJson(String url, Map<String, String> hdr) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(java.net.Proxy.NO_PROXY);
+        c.setRequestMethod("GET");
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)");
+        if (hdr != null) for (Map.Entry<String, String> e : hdr.entrySet())
+            c.setRequestProperty(e.getKey(), e.getValue());
+        int code = c.getResponseCode();
+        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        if (in != null) {
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+        }
+        c.disconnect();
+        return code == 200 ? new String(bo.toByteArray(), UTF8) : null;
+    }
+
+    /** 取 magnet 的 dn（URL 解码后），seedr folder 名是它。 */
+    private static String dnOf(String magnet) {
+        try {
+            int i = magnet.indexOf("dn=");
+            if (i < 0) return null;
+            int j = magnet.indexOf('&', i);
+            String dn = j > 0 ? magnet.substring(i + 3, j) : magnet.substring(i + 3);
+            return java.net.URLDecoder.decode(dn, "UTF-8");
+        } catch (Throwable t) { return null; }
+    }
+
+    /** 从直链 Range 拉 2MB 计时 → bps。 */
+    private static long rangeSpeed(String url) {
+        // 直连优先（hosts 里有真实 IP 的域名走这条）；不通再走本地 Clash 代理。
+        // torbox 的 CDN 域名 tb-cdn.pw 不在 hosts，Fake-IP 直连解析失败 → 必须走代理。
+        long bps = rangeSpeedVia(url, java.net.Proxy.NO_PROXY);
+        if (bps > 0) return bps;
+        return rangeSpeedVia(url, new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                new java.net.InetSocketAddress("127.0.0.1", 7890)));
+    }
+
+    private static long rangeSpeedVia(String url, java.net.Proxy proxy) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection(proxy);
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("Range", "bytes=0-2097151");
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)");
+            long t0 = System.currentTimeMillis();
+            InputStream in = c.getInputStream();
+            byte[] buf = new byte[16384];
+            long got = 0; int n;
+            while (got < 2097152L && (n = in.read(buf)) > 0) got += n;
+            in.close();
+            long ms = Math.max(1L, System.currentTimeMillis() - t0);
+            return got > 0 ? got * 1000L / ms : 0L;
+        } catch (Throwable t) { return 0L; }
+        finally { if (c != null) try { c.disconnect(); } catch (Throwable ignore) { } }
+    }
+
+    /** 试提交成功后异步：等任务完成 → 直链 → 2MB 测 bps → RouteStats → 删任务释放配额。 */
+    private static void speedProbePikpak(final Context ctx, final String tok, final String dev,
+            final String cid, final boolean pc, final Map<String, String> hdr,
+            final String tid, final String uid) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    String fileId = "";
+                    long deadline = System.currentTimeMillis() + 60000L;
+                    while (System.currentTimeMillis() < deadline && fileId.length() == 0) {
+                        Thread.sleep(3000);
+                        String capT = pc ? PoolMaint.pkCaptchaPc("GET:/drive/v1/tasks", dev, uid)
+                                : PkSign.tokenFor("GET:/drive/v1/tasks", tok, uid);
+                        Map<String, String> th = new HashMap<String, String>(hdr);
+                        if (capT != null) th.put("X-Captcha-Token", capT);
+                        String body = getJson("https://api-drive.mypikpak.com/drive/v1/tasks?type=offline&limit=100"
+                                + "&with=reference_resource&client_id=" + cid, th);
+                        if (body == null) continue;
+                        JSONObject j = new JSONObject(body);
+                        JSONArray ts = j.optJSONArray("tasks");
+                        if (ts == null) continue;
+                        for (int i = 0; i < ts.length(); i++) {
+                            JSONObject t = ts.optJSONObject(i);
+                            if (t == null || !tid.equals(t.optString("id", ""))) continue;
+                            if ("PHASE_TYPE_COMPLETE".equals(t.optString("phase", ""))) {
+                                fileId = t.optString("file_id", "");
+                                if (fileId.length() == 0 && t.optJSONObject("file") != null)
+                                    fileId = t.optJSONObject("file").optString("id", "");
+                            }
+                            break;
+                        }
+                    }
+                    if (fileId.length() > 0) {
+                        String capF = pc ? PoolMaint.pkCaptchaPc("GET:/drive/v1/files", dev, uid)
+                                : PkSign.tokenFor("GET:/drive/v1/files", tok, uid);
+                        Map<String, String> fh = new HashMap<String, String>(hdr);
+                        if (capF != null) fh.put("X-Captcha-Token", capF);
+                        String fb = getJson("https://api-drive.mypikpak.com/drive/v1/files/" + fileId
+                                + "?usage=FETCH&_magic=2021&client_id=" + cid, fh);
+                        String url = "";
+                        if (fb != null) {
+                            JSONObject fo = new JSONObject(fb);
+                            JSONArray medias = fo.optJSONArray("medias");
+                            if (medias != null && medias.length() > 0) {
+                                JSONObject m0 = medias.optJSONObject(0);
+                                JSONObject link = m0 == null ? null : m0.optJSONObject("link");
+                                if (link != null) url = link.optString("url", "");
+                            }
+                            if (url.length() == 0) url = fo.optString("web_content_link", "");
+                        }
+                        if (url.length() == 0) {
+                            // 多文件种子：file_id 常是 folder，得展开子文件才有直链
+                            // 直接复用 PikpakPick.collect（它处理 folder→children→medias.link.url）
+                            try {
+                                Class<?> pk = Class.forName("com.coretools.magnet.PikpakPick");
+                                java.lang.reflect.Method m = pk.getDeclaredMethod("collect",
+                                        String.class, String.class, String.class, String.class);
+                                m.setAccessible(true);
+                                java.util.List<?> items = (java.util.List<?>) m.invoke(null, tok, dev, uid, fileId);
+                                if (items != null) for (Object it : items) {
+                                    String u = (String) it.getClass().getField("url").get(it);
+                                    if (u != null && u.length() > 0) { url = u; break; }
+                                }
+                            } catch (Throwable ignore) { }
+                        }
+                        android.util.Log.i("LineTrial", "pikpak fileinfo has=" + (fb != null)
+                                + " len=" + (fb == null ? -1 : fb.length()) + " urlLen=" + url.length());
+                        long bps = url.length() > 0 ? rangeSpeed(url) : 0L;
+                        if (bps > 0) {
+                            RouteStats.record(ctx, "pikpak", bps, 1000L, true);
+                            android.util.Log.i("LineTrial", "pikpak speed bps=" + bps);
+                        } else {
+                            android.util.Log.i("LineTrial", "pikpak speed probe no link/no data");
+                        }
+                    } else {
+                        android.util.Log.i("LineTrial", "pikpak speed probe: task not complete in 60s");
+                    }
+                    // 测完删任务（delete_files=true 释放配额）
+                    String dcap = pc ? PoolMaint.pkCaptchaPc("DELETE:/drive/v1/tasks", dev, uid)
+                            : PkSign.tokenFor("DELETE:/drive/v1/tasks", tok, uid);
+                    Map<String, String> dh = new HashMap<String, String>(hdr);
+                    if (dcap != null) dh.put("X-Captcha-Token", dcap);
+                    pikDelete("https://api-drive.mypikpak.com/drive/v1/tasks?task_ids="
+                            + java.net.URLEncoder.encode(tid, "UTF-8") + "&delete_files=true&client_id=" + cid, dh);
+                } catch (Throwable t) {
+                    android.util.Log.w("LineTrial", "speedProbePikpak " + t);
+                }
+            }
+        }, "pk-speed").start();
+    }
+
+    /** DELETE 请求（PikPak 删除离线任务用，delete_files=true 才连文件删、释放配额）。 */
+    private static void pikDelete(String url, Map<String, String> hdr) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(java.net.Proxy.NO_PROXY);
+        c.setRequestMethod("DELETE");
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)");
+        if (hdr != null) for (Map.Entry<String, String> e : hdr.entrySet())
+            c.setRequestProperty(e.getKey(), e.getValue());
+        int code = c.getResponseCode();
+        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        if (in != null) {
+            byte[] buf = new byte[4096]; int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+        }
+        c.disconnect();
+        String body = new String(bo.toByteArray(), UTF8);
+        android.util.Log.i("LineTrial", "pikpak deleteTask code=" + code + " body="
+                + (body.length() > 120 ? body.substring(0, 120) : body));
+    }
+
+    private static String postRaw(String url, byte[] body, String ct, String auth,
+                                  Map<String, String> extra) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(java.net.Proxy.NO_PROXY);
+        c.setRequestMethod("POST");
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", ct);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)");
+        if (auth != null) c.setRequestProperty("Authorization", auth);
+        if (extra != null) for (Map.Entry<String, String> e : extra.entrySet())
+            c.setRequestProperty(e.getKey(), e.getValue());
+        OutputStream o = c.getOutputStream();
+        o.write(body); o.flush(); o.close();
+        InputStream in = c.getResponseCode() >= 400 ? c.getErrorStream() : c.getInputStream();
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        if (in != null) {
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+        }
+        c.disconnect();
+        return bo.size() == 0 ? null : new String(bo.toByteArray(), UTF8);
+    }
+}
