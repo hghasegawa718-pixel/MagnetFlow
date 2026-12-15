@@ -181,6 +181,12 @@ public final class PikpakEngineV2 implements LineEngine {
             doneAll[0] = base + acc[0];
         }
         try { com.coretools.magnet.TaskStore.addFiles(LiveTask.appCtx, "pikpak", dir, 0); } catch (Throwable ignore) { }
+        // 下载完成即永久删除云端文件，释放 6GB 配额让号循环复用（历史闭环结论）
+        try {
+            for (PikpakPick.Item it : chosen) {
+                com.coretools.magnet.CloudPurge.purgeAsync(LiveTask.appCtx, "pikpak", it.name);
+            }
+        } catch (Throwable ignore) { }
         l.onDone(dir, doneAll[0]);
         return true;
     }
@@ -240,6 +246,10 @@ public final class PikpakEngineV2 implements LineEngine {
             }
             fo.flush();
             l.onProgress(done, total, 0);
+            try {
+                com.coretools.magnet.CloudPurge.purgeAsync(LiveTask.appCtx, "pikpak",
+                        target.getName());
+            } catch (Throwable ignore) { }
             l.onDone(target, done);
             return true;
         } catch (Throwable t) {
