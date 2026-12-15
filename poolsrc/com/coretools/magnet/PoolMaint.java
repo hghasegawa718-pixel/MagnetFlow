@@ -380,6 +380,23 @@ public final class PoolMaint {
     }
 
 
+    /** 调试入口：拿池里第一个 pikpak 号跑一次 headless signin，看天御流程走到哪。 */
+    public static void debugHeadless(final Context ctx) {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    java.util.List<Map<String, String>> pool = load(ctx, "pikpak");
+                    if (pool.isEmpty()) { headlessLog("debugHeadless: pool empty"); return; }
+                    String em = String.valueOf(pool.get(0).get("email"));
+                    String pw = String.valueOf(pool.get(0).get("password"));
+                    sHeadlessTries = 0;
+                    JSONObject r = headlessSignin(ctx, em, pw);
+                    headlessLog("debugHeadless result: " + r.toString().substring(0, Math.min(200, r.toString().length())));
+                } catch (Throwable t) { headlessLog("debugHeadless err " + t); }
+            }
+        }, "headless-debug").start();
+    }
+
     /** WebView 过天御验证码后 signin（之前实现过、用于已注册邮箱转 signin 的那条链）。 */
     static int sHeadlessTries = 0;
 

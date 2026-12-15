@@ -670,10 +670,13 @@ public final class HeadlessFlow {
 
         Thread.sleep(6000);
 
-        // Find iframe execution context
-        cdp.clearEvents();
+        // Find iframe execution context.
+        // 之前 clearEvents() 放在 iframe 创建 + sleep6s 之后 —— executionContextCreated 事件
+        // 早就在队列里被清掉了，于是 "no iframe ctx" 失败。不再清；并且每 10 秒重新
+        // Runtime.enable 让浏览器把现有 context 再报一遍，等满 60 秒。
         int ctxId = -1;
-        for (int i = 0; i < 30 && ctxId < 0; i++) {
+        for (int i = 0; i < 60 && ctxId < 0; i++) {
+            if (i % 10 == 0) { try { cdp.call("Runtime.enable", null); } catch (Throwable ignore) { } }
             java.util.List<JSONObject> evs = cdp.pumpEvents(1000);
             for (JSONObject e : evs) {
                 if (!"Runtime.executionContextCreated".equals(e.optString("method"))) continue;
@@ -681,14 +684,21 @@ public final class HeadlessFlow {
                 JSONObject ctx = p == null ? null : p.optJSONObject("context");
                 if (ctx == null) continue;
                 String origin = ctx.optString("origin", "");
-                if (origin.contains("user.mypikpak.com") || origin.contains("turing")) {
-                    ctxId = ctx.optInt("id");
+                if (origin.contains("user.mypikpak.com") || origin.contains("turing")
+                        || origin.contains("captcha") || origin.contains("gtimg")
+                        || origin.contains("qcloud")) {
+                    ctxId = ctx.optInt("id", -1);
                     L("ctx#" + ctxId + " origin=" + origin);
-                    break;
+                    if (ctxId >= 0) break;
                 }
             }
         }
-        if (ctxId < 0) { sError = "no iframe ctx"; return; }
+        if (ctxId < 0) {
+            // 兜底：从 Runtime.evaluate（不指定 context）试一下 iframe 是否同进程可访问
+            String probeAll = value(cdp, -1, "String(document.querySelectorAll('iframe').length)");
+            L("no iframe ctx; iframes=" + probeAll);
+            sError = "no iframe ctx"; return;
+        }
 
         // Wait for checkbox + dump geometry (simple expressions to avoid escaping issues)
         String probe = "";
@@ -1136,8 +1146,15 @@ String ifrRect = value(cdp, -1,
                                 // ★ 邮箱已注册 → 直接走 signin，不再 signup
                                 sStage = "already_registered";
                                 L("邮箱已注册，转 signin 流程");
-                                String tok4 = captchaInitWithTicket(
-                                        "POST:/v1/auth/signin", email, ticket, randstr, mInitToken);
+                                // ticket 是为 POST:/v1/auth/verification 拿的，拿去 init signin 会被
+                                // 4001 captcha_required 拒。signin 的 captcha 改走 PkSign 低风险路径：
+                                // 新 deviceId + 无 captcha_sign → 367 token（无 url）→ signin 可过。
+                                String tok4 = com.coretools.magnet.PkSign.token(
+                                        "POST:/v1/auth/signin", email);
+                                if (com.coretools.magnet.PkSign.lastDev() != null) {
+                                    mDev = com.coretools.magnet.PkSign.lastDev();
+                                    L("signin dev <- " + mDev.substring(0, 8) + "...");
+                                }
                                 String sresp0 = signin(email, sPassword, tok4);
                                 L("signin -> " + (sresp0 == null ? "null"
                                         : sresp0.substring(0, Math.min(320, sresp0.length()))));

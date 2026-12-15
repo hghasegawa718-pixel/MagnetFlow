@@ -92,6 +92,10 @@ public final class PoolService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        String act0 = intent == null ? "" : String.valueOf(intent.getAction());
+        if (act0 != null && act0.contains("HEADLESS_TEST")) {
+            try { PoolMaint.debugHeadless(this); } catch (Throwable ignore) { }
+        }
         // 只在第一次进前台时建通知，后续 onStartCommand 不再重建（避免通知栏反复刷新）
         if (!sForegrounded) {
             try {
