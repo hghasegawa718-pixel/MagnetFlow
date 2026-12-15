@@ -524,7 +524,37 @@ public final class PoolMaint {
             return r;
         }
         String code = errCode(h.body);
-        if ("16".equals(code) || h.code == 401) { r.note = "unauthenticated(code=" + code + ")"; return r; }
+        if ("16".equals(code) || h.code == 401) {
+            // 401/code16 只是 token 无效，不一定是封号（历史结论：4126 才是封号）。
+            // 有密码就 password signin 救一次，能换新 token 就是号没死。
+            String pwdA = a.get("password");
+            if (pwdA != null && pwdA.length() >= 6) {
+                JSONObject sjA = pkSigninPwd(email, pwdA);
+                if (sjA != null && sjA.optString("access_token", "").length() > 20) {
+                    try {
+                        if (sCtx != null) saveTokens(sCtx, "pikpak", email, sjA);
+                    } catch (Throwable t4) { Log.w(TAG, "saveTokens signinA " + t4); }
+                    r.ok = true;
+                    r.note = "about401 但 password signin 成功（号没死，token 已换新）";
+                    return r;
+                }
+                String eA = sjA == null ? "" : sjA.optString("error", "");
+                String dA = sjA == null ? "" : sjA.optString("error_description", "");
+                String lowA = (eA + " " + dA).toLowerCase();
+                if (lowA.contains("4126") || lowA.contains("accessprohibited")
+                        || dA.contains("4126")) {
+                    r.note = "signin 4126 平台封号（" + dA + "）→ 真死";
+                    return r;
+                }
+                if (lowA.contains("captcha") || lowA.contains("rate_limited")) {
+                    r.unknown = true;
+                    r.note = "signin 临时风控/验证码限流，本轮跳过不判死";
+                    return r;
+                }
+            }
+            r.note = "unauthenticated(code=" + code + ")";
+            return r;
+        }
         r.unknown = true;
         r.note = "http=" + h.code + " code=" + code;
         return r;
@@ -1265,6 +1295,13 @@ public final class PoolMaint {
                 int code = c.getResponseCode();
                 String resp = read(c, code);
                 c.disconnect();
+                Log.i(TAG, "pkSignin http=" + code + " resp=" + (resp == null ? "" : resp.length() > 220 ? resp.substring(0, 220) : resp));
+                try {
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                            sCtx.getFilesDir() + "/pksign.log", true);
+                    fo.write(("http=" + code + " resp=" + (resp == null ? "" : resp.length() > 220 ? resp.substring(0, 220) : resp) + "\n").getBytes("UTF-8"));
+                    fo.close();
+                } catch (Throwable ignore) { }
                 if (code == 200 && resp != null) {
                     JSONObject j = new JSONObject(resp);
                     if (j.optString("access_token", "").length() > 20) return j;
