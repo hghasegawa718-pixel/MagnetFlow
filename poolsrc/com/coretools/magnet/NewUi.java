@@ -3149,6 +3149,9 @@ public final class NewUi {
         private long switchShownAt = 0;     // 换线动画开始展示时间
         private long pickShownAt = 0;       // 选中结果开始展示时间
         private long showSince = 0;         // 遮罩本次弹出时间
+        private String hudStage = "";       // 选路阶段：probe/drop/speed/trial/pick（routehud.json 真实数据）
+        private long hudMtime = 0;
+        private final String[] extra = new String[LINES.length];   // 节点下方的小字：bps / 试提交 ms / 判死原因
 
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3206,7 +3209,7 @@ public final class NewUi {
             final String line = LiveTask.lineOrLast();
             final long now = System.currentTimeMillis();
 
-            // 换线检测 → 流光动画 + 重新弹出遮罩
+            // 换线检测 → 流光动画（不再重新弹出遮罩；遮罩只在提交时弹出、选路完成后收起）
             if (line.length() > 0 && lastLine.length() > 0 && !line.equals(lastLine)
                     && switchP >= 1f) {
                 switchFrom = idxOf(lastLine);
@@ -3214,55 +3217,60 @@ public final class NewUi {
                 if (switchFrom >= 0 && switchTo >= 0) {
                     switchP = 0f;
                     switchShownAt = now;
-                    pickShownAt = 0;
-                    phase = "换线 " + lastLine + " → " + line;
-                    if (autoShow != null) autoShow.run();
                 }
             }
             if (line.length() > 0) lastLine = line;
 
-            if (LiveTask.running) {
-                String l = line.length() > 0 ? line : LiveTask.lineOrLast();
-                if (decisionFresh > 0 && now - decisionFresh < 30000L
-                        && pickedName.length() > 0 && switchP >= 1f) {
-                    if (pickShownAt == 0) pickShownAt = now;
-                    phase = "选路完成 · 选中 " + pickedName + " · 开始下载";
-                } else if (decisionFresh == 0 && l.length() > 0 && now - showSince > 15000L) {
-                    // 兜底：决策文件读不到时，选路 15s 后按当前线路视为已选中
-                    decisionFresh = now;
-                    pickedName = l;
-                    pickShownAt = now;
-                    phase = "已选中 " + l + " · 开始下载";
-                } else if (switchP >= 1f && l.length() > 0) {
-                    phase = "下载中 · " + l;
-                }
+            boolean pickStage = "pick".equals(hudStage) && pickedName.length() > 0;
+            if (pickStage) {
+                if (pickShownAt == 0) pickShownAt = now;
+                phase = "选路完成 · 选中 " + pickedName + (LiveTask.running ? " · 下载中" : " · 完成");
                 StringBuilder sb = new StringBuilder();
-                if (LiveTask.total > 0) {
+                if (LiveTask.running && LiveTask.total > 0) {
                     sb.append(LiveTask.done * 100 / LiveTask.total).append("% · ")
                       .append(human(LiveTask.done)).append("/").append(human(LiveTask.total));
-                } else {
+                } else if (LiveTask.running) {
                     sb.append(LiveTask.stage);
-                }
-                if (LiveTask.rate > 0) sb.append(" · ").append(human(LiveTask.rate)).append("/s");
-                sub = sb.toString();
-            } else {
-                if (decisionFresh > 0 && now - decisionFresh < 30000L
-                        && pickedName.length() > 0 && switchP >= 1f) {
-                    if (pickShownAt == 0) pickShownAt = now;
-                    phase = "已选中 " + pickedName + " · 完成";
                 } else {
-                    phase = "待命 · 提交磁力后自动选路";
+                    sb.append("判死 ").append(countState(ST_DROP)).append(" 线 · 实测 ")
+                      .append(countState(ST_OK)).append(" 线");
                 }
-                sub = "";
+                if (LiveTask.running && LiveTask.rate > 0) sb.append(" · ").append(human(LiveTask.rate)).append("/s");
+                sub = sb.toString();
+                if (now - pickShownAt > 3500L) requestHide();
+            } else {
+                pickShownAt = 0;
+                phase = "探测中 · 判死 " + countState(ST_DROP) + " 线 · 实测 "
+                        + countState(ST_OK) + " 线";
+                sub = "判死 → 测速 → 选优";
+                if (showSince > 0 && now - showSince > 45000L) requestHide();
             }
 
-            // 自动收起：选中展示 2.8s / 换线展示 3.4s / 无事发生直接收
-            if (switchP >= 1f && pickShownAt > 0 && now - pickShownAt > 2800L) requestHide();
-            if (switchP >= 1f && switchShownAt > 0 && now - switchShownAt > 3400L) requestHide();
-            if (!LiveTask.running && pickShownAt == 0 && switchShownAt == 0) requestHide();
+            // 后台读真实探测快照（RouteSelector2 逐阶段写 routehud.json）
+            final android.content.Context ctx = getContext();
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        final java.io.File f = new java.io.File(ctx.getFilesDir(), "routehud.json");
+                        if (!f.exists()) return;
+                        final long mt = f.lastModified();
+                        if (mt == hudMtime) return;
+                        hudMtime = mt;
+                        byte[] b = new byte[(int) Math.min(f.length(), 512 * 1024)];
+                        java.io.FileInputStream in = new java.io.FileInputStream(f);
+                        int off = 0, n;
+                        while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+                        in.close();
+                        final org.json.JSONObject r = new org.json.JSONObject(new String(b, 0, off, "UTF-8"));
+                        if (r.optLong("ts", 0) + 3000L < showSince) return;   // 上一轮任务的旧快照
+                        h.post(new Runnable() {
+                            public void run() { applyHud(r); }
+                        });
+                    } catch (Throwable ignore) { }
+                }
+            }, "hud-json").start();
 
             // 后台读选路决策文件（mtime 变了才解析）
-            final android.content.Context ctx = getContext();
             new Thread(new Runnable() {
                 public void run() {
                     try {
@@ -3290,6 +3298,62 @@ public final class NewUi {
                     } catch (Throwable ignore) { }
                 }
             }, "hud-dec").start();
+        }
+
+        private int countState(int want) {
+            int n = 0;
+            for (int x : st) if (x == want) n++;
+            return n;
+        }
+
+        /** 按 routehud.json 真实快照渲染：dead=判死+原因，speed=实测 bps，trial=试提交 ms，picked=选中。 */
+        private void applyHud(org.json.JSONObject r) {
+            String stage = r.optString("stage", "");
+            hudStage = stage;
+            for (int i = 0; i < LINES.length; i++) {
+                if (st[i] != ST_PICKED) st[i] = ST_PROBING;
+                extra[i] = "";
+            }
+            org.json.JSONArray ls = r.optJSONArray("lines");
+            for (int i = 0; ls != null && i < ls.length(); i++) {
+                org.json.JSONObject o = ls.optJSONObject(i);
+                if (o == null) continue;
+                int ix = idxOf(o.optString("line"));
+                if (ix < 0) continue;
+                String stt = o.optString("state", "");
+                long bps = o.optLong("bps", 0);
+                long tms = o.optLong("trial_ms", 0);
+                if ("dead".equals(stt)) {
+                    st[ix] = ST_DROP;
+                    String why = o.optString("why", "");
+                    dropWhy[ix] = why;
+                    extra[ix] = why.length() > 9 ? why.substring(0, 9) : why;
+                } else if ("picked".equals(stt)) {
+                    st[ix] = ST_PICKED;
+                    extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "试" + tms + "ms" : "选中");
+                } else if (bps > 0) {
+                    st[ix] = ST_OK;
+                    extra[ix] = human(bps) + "/s";
+                } else if ("trial".equals(stt)) {
+                    st[ix] = ST_OK;
+                    extra[ix] = tms > 0 ? "试" + tms + "ms" : "试OK";
+                } else if ("alive".equals(stt) || "speed".equals(stt)) {
+                    st[ix] = ST_OK;
+                }
+            }
+            String picked = r.optString("picked", "");
+            if (picked.length() > 0 && !"none".equals(picked)) {
+                int ix = idxOf(picked);
+                if (ix >= 0) { st[ix] = ST_PICKED; pickedIdx = ix; pickedName = picked; }
+            }
+            long el = r.optLong("elapsed_ms", 0);
+            if ("pick".equals(stage) && pickedName.length() > 0) {
+                decisionFresh = System.currentTimeMillis();
+                phase = "选路完成 · 选中 " + pickedName;
+                sub = "9 线并行 · 判死 " + countState(ST_DROP) + " · 实测 " + countState(ST_OK)
+                        + (el > 0 ? " · " + el + "ms" : "");
+            }
+            invalidate();
         }
 
         /** 把一条选路决策（routeselect2.jsonl 最后一行）渲染成节点状态。 */
@@ -3331,6 +3395,7 @@ public final class NewUi {
                 else if (st[i] != ST_DROP) st[i] = ST_IDLE;
             }
             decisionFresh = System.currentTimeMillis();
+            hudStage = "pick";
             phase = "测线路完成 · " + (elapsed > 0 ? elapsed + "ms" : "");
             sub = "9 线并行探测 · 实测排序 · 规则过滤";
         }
@@ -3455,6 +3520,14 @@ public final class NewUi {
                 else if (Math.sin(la) < -0.2f) ly = ny[i] - pad;
                 else ly = ny[i] + pad + 9 * d;
                 c.drawText(nm, lx, ly, p);
+                // 真实探测数据：bps / 试提交 ms / 判死原因
+                if (extra[i] != null && extra[i].length() > 0) {
+                    p.setTextSize(7.5f * d * (getResources().getDisplayMetrics().scaledDensity / d));
+                    p.setTypeface(Typeface.DEFAULT);
+                    p.setColor(st[i] == ST_DROP ? 0xFFB06070 : 0xFF7E8CA0);
+                    float ew = p.measureText(extra[i]);
+                    c.drawText(extra[i], nx[i] - ew / 2, ly + 9 * d, p);
+                }
             }
 
             // 换线流光：旧节点 → 新节点
@@ -3514,9 +3587,11 @@ public final class NewUi {
 
         /** 提交新任务时复位（探测前调用）。 */
         void resetForProbe() {
-            for (int i = 0; i < st.length; i++) { st[i] = ST_PROBING; dropWhy[i] = ""; }
+            for (int i = 0; i < st.length; i++) { st[i] = ST_PROBING; dropWhy[i] = ""; extra[i] = ""; }
             pickedIdx = -1;
             pickedName = "";
+            hudStage = "";
+            hudMtime = 0;
             decisionFresh = 0;
             pickShownAt = 0;
             switchShownAt = 0;

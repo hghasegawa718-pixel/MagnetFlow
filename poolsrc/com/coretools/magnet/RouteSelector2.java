@@ -154,6 +154,9 @@ public final class RouteSelector2 {
         public int compare(Cand a, Cand b) {
             // ① 本次实测吞吐（2MB 实拉）：谁快谁赢（规则④）。都 0 才进入下一层。
             if (a.bps != b.bps) return a.bps > b.bps ? -1 : 1;
+            // ①b 种子级验证过的优先：未验证的（比如试提交没拿到字节、只靠历史吞吐）
+            //     不能凭历史成绩压过已验证线路，否则死种会靠"昔日光环"排第一。
+            if (a.verified != b.verified) return a.verified ? -1 : 1;
             // ② 历史实测吞吐（真实下载统计）：比「提交耗时」更贴近速度
             if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
             // ③ 试提交：云盘线路无直链，提交越快代表该线路对这个种子越热（仅作次要参考）
@@ -501,13 +504,58 @@ public final class RouteSelector2 {
             live.add(c);
         }
 
+        writeHud(ctx, "probe", all, null, null, t0, null);
+        writeHud(ctx, "drop", all, live, dropArr, t0, null);
         // ④ 并行测速：全部候选同时起跑，2 秒后统一收表
         runSpeedTest(live);
+        writeHud(ctx, "speed", all, live, dropArr, t0, null);
         // ④b 云盘试提交：probe 阶段拿不到直链，bps 恒为 0，规则①③完全没生效。
         //     调一次 add_torrent（只提交不下载，成功后立刻删）能同时得到：
         //       成功 = 非死种；失败含 copyright = 违规；失败含 quota = 容量
         //     提交耗时当作速度代理（越快说明这条线路对这个种子越"热"）。
         trialAll(ctx, magnet, live, dropArr);
+        writeHud(ctx, "trial", all, live, dropArr, t0, null);
+        // 云线真测速：试提交成功后等离线完成 → 直链 → Range 2MB → 实测 bps（并行，最晚 45s）
+        try {
+            java.util.List<Cand> cloud = new java.util.ArrayList<Cand>();
+            for (int i = 0; i < live.size(); i++) {
+                Cand c = live.get(i);
+                if (c.bps == 0 && c.verified
+                        && ("seedr".equals(c.line) || "torbox".equals(c.line))) cloud.add(c);
+            }
+            if (!cloud.isEmpty()) {
+                final long[] bpsArr = new long[cloud.size()];
+                final Context cctx = ctx;
+                final String mg = magnet;
+                Thread[] th = new Thread[cloud.size()];
+                for (int i = 0; i < cloud.size(); i++) {
+                    final int idx = i;
+                    final Cand cc = cloud.get(i);
+                    th[i] = new Thread(new Runnable() {
+                        public void run() {
+                            try {
+                                bpsArr[idx] = LineTrial.measureAfterTrial(cctx, cc.line, mg, 40000L);
+                            } catch (Throwable ignore) { }
+                        }
+                    }, "measure-" + cc.line);
+                    th[i].start();
+                }
+                long dl = System.currentTimeMillis() + 45000L;
+                for (int i = 0; i < th.length; i++) {
+                    long left = dl - System.currentTimeMillis();
+                    if (left > 0) { try { th[i].join(left); } catch (Throwable ignore) { } }
+                }
+                for (int i = 0; i < cloud.size(); i++) {
+                    if (bpsArr[i] > 0) {
+                        Cand cc = cloud.get(i);
+                        cc.bps = bpsArr[i];
+                        cc.note = (cc.note == null ? "" : cc.note)
+                                + "；直链实测 " + (cc.bps / 1024 / 1024) + "MB/s";
+                    }
+                }
+                writeHud(ctx, "speed", all, live, dropArr, t0, null);
+            }
+        } catch (Throwable ignore) { }
         for (Object o : live) {
             try {
                 java.lang.reflect.Field fl = o.getClass().getDeclaredField("line");
@@ -575,6 +623,7 @@ public final class RouteSelector2 {
                 if (h.length() == 40) RANKED.put(h, arr);
             } catch (Throwable ignore) { }
         } catch (Throwable ignore) { }
+        writeHud(ctx, "pick", all, live, dropArr, t0, picked);
         out.put("picked", picked);
         out.put("no_verified", !anyVerified && !live.isEmpty());
         out.put("confidence", anyVerified ? "verified" : (live.isEmpty() ? "none" : "unverified"));
@@ -596,6 +645,68 @@ public final class RouteSelector2 {
      * 并行跑完所有带直链的候选。串行版是 9×2s；这里是同一个 2 秒窗口 + 统一收尾，
      * 最坏情况也只多等一个连接超时。
      */
+    /** 真实探测过程快照：每条线的状态（判死/试提交/测速/选中）逐阶段写 routehud.json，供 HUD 实时渲染。 */
+    private static void writeHud(Context ctx, String stage, List<Cand> all, List<Cand> live,
+                                 JSONArray dropArr, long t0, String picked) {
+        try {
+            if (ctx == null || all == null) return;
+            java.util.Map<String, String> dead = new java.util.HashMap<String, String>();
+            java.util.Map<String, Cand> liveBy = new java.util.HashMap<String, Cand>();
+            if (dropArr != null) {
+                for (int i = 0; i < dropArr.length(); i++) {
+                    JSONObject o = dropArr.optJSONObject(i);
+                    if (o != null) dead.put(o.optString("line"), o.optString("drop"));
+                }
+            }
+            if (live != null) for (int i = 0; i < live.size(); i++) liveBy.put(live.get(i).line, live.get(i));
+            JSONObject h = new JSONObject();
+            h.put("stage", stage);
+            h.put("ts", System.currentTimeMillis());
+            h.put("elapsed_ms", System.currentTimeMillis() - t0);
+            h.put("picked", picked == null ? "" : picked);
+            JSONArray ls = new JSONArray();
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            for (int i = 0; i < all.size(); i++) {
+                Cand a = all.get(i);
+                if (a == null || a.line == null || !seen.add(a.line)) continue;
+                JSONObject o = new JSONObject();
+                o.put("line", a.line);
+                Cand c = liveBy.get(a.line);
+                if (dead.containsKey(a.line)) {
+                    o.put("state", "dead");
+                    o.put("why", dead.get(a.line));
+                } else if (picked != null && picked.equals(a.line)) {
+                    o.put("state", "picked");
+                    o.put("bps", c == null ? 0 : c.bps);
+                    o.put("trial_ms", c == null ? 0 : c.trialMs);
+                } else if (c != null) {
+                    o.put("state", c.bps > 0 ? "speed" : (c.verified ? "trial" : "alive"));
+                    o.put("bps", c.bps);
+                    o.put("trial_ms", c.trialMs);
+                } else {
+                    o.put("state", "probing");
+                }
+                ls.put(o);
+            }
+            if (picked != null && picked.length() > 0 && !"none".equals(picked) && !seen.contains(picked)) {
+                JSONObject o = new JSONObject();
+                o.put("line", picked);
+                o.put("state", "picked");
+                Cand c = liveBy.get(picked);
+                o.put("bps", c == null ? 0 : c.bps);
+                o.put("trial_ms", c == null ? 0 : c.trialMs);
+                ls.put(o);
+            }
+            h.put("lines", ls);
+            java.io.File tmp = new java.io.File(ctx.getFilesDir(), "routehud.tmp");
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp, false);
+            fo.write(h.toString().getBytes("UTF-8"));
+            fo.flush();
+            fo.close();
+            tmp.renameTo(new java.io.File(ctx.getFilesDir(), "routehud.json"));
+        } catch (Throwable ignore) { }
+    }
+
     private static void runSpeedTest(List<Cand> live) {
         List<Cand> testable = new ArrayList<Cand>();
         for (int i = 0; i < live.size(); i++) {

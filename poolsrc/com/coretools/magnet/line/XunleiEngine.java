@@ -345,6 +345,14 @@ public final class XunleiEngine implements LineEngine {
             loader.releaseTask(taskId);
 
             File tor = new File(dir, torrentName);
+            // status==2 刚到时 .torrent 可能还没落盘（实测死种/慢种直接就报没产出）：
+            // 给它最多 20 秒落盘时间，别再立即判死。
+            long torDeadline = System.currentTimeMillis() + 20000L;
+            while (System.currentTimeMillis() < torDeadline
+                    && (!tor.exists() || tor.length() < 100)) {
+                if (LiveTask.cancelled()) { l.onError("已取消"); return false; }
+                Thread.sleep(500);
+            }
             if (!tor.exists() || tor.length() < 100) {
                 l.onError("磁力解析没产出 torrent: " + tor);
                 return false;

@@ -57,6 +57,134 @@ final class LineTrial {
         String reason;       // 失败原因
         long ms;             // 提交耗时（速度代理）
         String kind;         // "dead" / "violation" / "full" / "error"
+        long bps;            // 直链实测吞吐（0=没测到）
+    }
+
+    /** 试提交成功后保留的凭据/任务 id，供"等离线→直链→2MB 实测"用。 */
+    static final java.util.Map<String, String> sTok = new java.util.concurrent.ConcurrentHashMap<String, String>();
+    static final java.util.Map<String, Long> sTid = new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
+    /** 试提交成功后再做真测速：seedr/torbox 等离线完成→直链→Range 2MB→bps。 */
+    static long measureAfterTrial(Context ctx, String line, String magnet, long maxMs) {
+        try {
+            String tok = sTok.get(line);
+            Long tid = sTid.get(line);
+            if (tok == null || tid == null) return 0;
+            if ("seedr".equals(line)) return measureSeedr(ctx, tok, magnet, tid.longValue(), maxMs);
+            if ("torbox".equals(line)) return measureTorbox(ctx, tok, tid.longValue(), maxMs);
+        } catch (Throwable t) { Log.w(TAG, "measureAfterTrial " + t); }
+        return 0;
+    }
+
+    /** seedr：等转存→找最大文件→fetch_file 直链→Range 2MB→删任务。 */
+    private static long measureSeedr(Context ctx, String tok, String magnet, long userTorrentId, long maxMs) {
+        long bps = 0;
+        long deadline = System.currentTimeMillis() + maxMs;
+        try {
+            Class<?> c = Class.forName("com.coretools.magnet.SeedrV1");
+            java.lang.reflect.Method mApi = c.getDeclaredMethod("callApi",
+                    String.class, String.class, String.class);
+            mApi.setAccessible(true);
+            String dn = dnOf(magnet);
+            String folderId = null;
+            while (System.currentTimeMillis() < deadline && folderId == null) {
+                Thread.sleep(3000);
+                JSONObject d = (JSONObject) mApi.invoke(null, tok, "list_contents",
+                        "content_type=folder&content_id=0");
+                JSONArray folders = d == null ? null : d.optJSONArray("folders");
+                if (folders == null) continue;
+                for (int i = 0; i < folders.length(); i++) {
+                    JSONObject f = folders.optJSONObject(i);
+                    if (f == null) continue;
+                    String nm = f.optString("name", "");
+                    if (nm.length() == 0) continue;
+                    boolean match = dn != null && dn.length() > 1
+                            && (nm.toLowerCase().equals(dn.toLowerCase())
+                            || nm.toLowerCase().contains(dn.toLowerCase())
+                            || dn.toLowerCase().contains(nm.toLowerCase()));
+                    if (match) { folderId = String.valueOf(f.optLong("id", 0)); break; }
+                }
+            }
+            String fileId = null;
+            if (folderId != null) {
+                java.lang.reflect.Method mf = c.getDeclaredMethod("findLargestFile",
+                        String.class, String.class);
+                mf.setAccessible(true);
+                fileId = (String) mf.invoke(null, tok, folderId);
+            }
+            if (fileId != null) {
+                java.lang.reflect.Method mfetch = c.getDeclaredMethod("fetchFile",
+                        String.class, String.class);
+                mfetch.setAccessible(true);
+                JSONObject info = (JSONObject) mfetch.invoke(null, tok, fileId);
+                String url = info == null ? "" : info.optString("url", "");
+                if (url.length() > 0) bps = rangeSpeed(url);
+            }
+        } catch (Throwable t) { Log.w(TAG, "measureSeedr " + t); }
+        try {
+            postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
+                    + enc(tok) + "&func=delete_torrent",
+                    "torrent_id=" + userTorrentId, null);
+        } catch (Throwable ignore) { }
+        if (bps > 0) { try { RouteStats.record(ctx, "seedr", bps, 1000L, true); } catch (Throwable ignore) { } }
+        return bps;
+    }
+
+    /** torbox：等 cached/完成→requestdl 直链→Range 2MB→删任务。 */
+    private static long measureTorbox(Context ctx, String token, long tid, long maxMs) {
+        long bps = 0;
+        long deadline = System.currentTimeMillis() + maxMs;
+        String fileId = null;
+        try {
+            while (System.currentTimeMillis() < deadline && fileId == null) {
+                Thread.sleep(3000);
+                Map<String, String> h = new HashMap<String, String>();
+                h.put("Authorization", "Bearer " + token);
+                String text = getJson("https://api.torbox.app/v1/api/torrents/mylist?id=" + tid
+                        + "&bypass_cache=true", h);
+                if (text == null) continue;
+                JSONObject d = new JSONObject(text).optJSONObject("data");
+                if (d == null) continue;
+                String st = d.optString("download_state", "");
+                double pg = d.optDouble("download_progress", 0);
+                boolean ready = "cached".equalsIgnoreCase(st) || "completed".equalsIgnoreCase(st)
+                        || "uploading".equalsIgnoreCase(st) || pg >= 1.0;
+                if (!ready) continue;
+                JSONArray files = d.optJSONArray("files");
+                if (files == null) continue;
+                long best = -1;
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject f = files.optJSONObject(i);
+                    if (f == null) continue;
+                    String nm = f.optString("name", "").toLowerCase();
+                    if (nm.endsWith(".jpg") || nm.endsWith(".png") || nm.endsWith(".nfo")) continue;
+                    long sz = f.optLong("size", 0);
+                    if (sz > best) { best = sz; fileId = String.valueOf(f.optLong("id", 0)); }
+                }
+            }
+            if (fileId != null) {
+                String u = "https://api.torbox.app/v1/api/torrents/requestdl?token="
+                        + java.net.URLEncoder.encode(token, "UTF-8") + "&torrent_id=" + tid
+                        + "&file_id=" + java.net.URLEncoder.encode(fileId, "UTF-8");
+                Map<String, String> h = new HashMap<String, String>();
+                h.put("Authorization", "Bearer " + token);
+                String text = getJson(u, h);
+                if (text != null) {
+                    JSONObject o = new JSONObject(text);
+                    if (o.optBoolean("success", false)) {
+                        String url = o.optString("data", "");
+                        if (url.length() > 10) bps = rangeSpeed(url);
+                    }
+                }
+            }
+        } catch (Throwable t) { Log.w(TAG, "measureTorbox " + t); }
+        try {
+            postRaw("https://api.torbox.app/v1/api/torrents/controltorrent",
+                    ("{\"torrent_id\":" + tid + ",\"operation\":\"delete\"}").getBytes(UTF8),
+                    "application/json", "Bearer " + token, null);
+        } catch (Throwable ignore) { }
+        if (bps > 0) { try { RouteStats.record(ctx, "torbox", bps, 1000L, true); } catch (Throwable ignore) { } }
+        return bps;
     }
 
     private LineTrial() { }
@@ -113,7 +241,8 @@ final class LineTrial {
         if (id <= 0 && wt != null) id = wt.optLong("id", -1);
         r.ok = id > 0 && (j.optBoolean("success", false) || wt != null);
         if (r.ok) {
-            speedProbeSeedr(ctx, tok, magnet, id);
+            sTok.put("seedr", tok);
+            sTid.put("seedr", id);
         } else {
             classify(r, resp);
         }
@@ -280,7 +409,10 @@ final class LineTrial {
         r.ok = j.optBoolean("success", false) && j.optJSONObject("data") != null;
         if (r.ok) {
             long tid = j.optJSONObject("data").optLong("torrent_id", j.optJSONObject("data").optLong("id", -1));
-            if (tid > 0) speedProbeTorbox(ctx, at, tid);
+            if (tid > 0) {
+                sTok.put("torbox", at);
+                sTid.put("torbox", tid);
+            }
         } else {
             classify(r, resp);
         }
@@ -657,7 +789,10 @@ final class LineTrial {
             int q = loader.getTaskInfo(tid, 0, info);
             st = info.mTaskStatus; err = info.mErrorCode;
             if (err != 0) break;
-            if (info.mFileSize > 0 || info.mDownloadSize > 0 || st == 2) { alive = true; break; }
+            // 死种误判：之前 status==2 就算 alive —— 死种建任务后 status 也会先变 2，
+            // 但永远拿不到元数据/字节。必须真拿到文件大小或下载字节才算活。
+            // 死种也有 mFileSize（元数据），但永远没有字节 —— 只认 mDownloadSize 才是真能下。
+            if (info.mDownloadSize > 0) { alive = true; break; }
             if (st == 3 || st == 4) break;
             Thread.sleep(1200);
         }
