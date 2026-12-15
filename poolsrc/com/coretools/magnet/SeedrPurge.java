@@ -93,6 +93,49 @@ public final class SeedrPurge {
         return 0;
     }
 
+    /** 兜底：把一个账号云端的所有文件夹/文件全部删掉（下载遗留的清零）。 */
+    public static int purgeAll(Context ctx) {
+        int total = 0;
+        List<Map<String, String>> accs = accounts(ctx);
+        for (Map<String, String> a : accs) {
+            String tok = token(a.get("email"), a.get("password"));
+            if (tok == null) continue;
+            try {
+                String list = mp(new String[][]{
+                        {"func", "list_contents"}, {"content", "0"}, {"access_token", tok}});
+                JSONObject root = jf(list);
+                if (root == null) continue;
+                JSONArray folders = root.optJSONArray("folders");
+                JSONArray files = root.optJSONArray("files");
+                org.json.JSONArray arr = new org.json.JSONArray();
+                for (int i = 0; folders != null && i < folders.length(); i++) {
+                    JSONObject o = folders.optJSONObject(i);
+                    if (o == null) continue;
+                    org.json.JSONObject d = new org.json.JSONObject();
+                    d.put("type", "folder"); d.put("id", o.optLong("id", 0));
+                    arr.put(d);
+                }
+                for (int i = 0; files != null && i < files.length(); i++) {
+                    JSONObject o = files.optJSONObject(i);
+                    if (o == null) continue;
+                    org.json.JSONObject d = new org.json.JSONObject();
+                    d.put("type", "file"); d.put("id", o.optLong("id", 0));
+                    arr.put(d);
+                }
+                if (arr.length() == 0) continue;
+                String r = mp(new String[][]{
+                        {"func", "delete"}, {"access_token", tok},
+                        {"delete_arr", arr.toString()}});
+                boolean ok = r != null && r.contains("\"result\":true");
+                Log.i(TAG, "seedr purgeAll n=" + arr.length() + " ok=" + ok);
+                if (ok) total += arr.length();
+            } catch (Throwable t) {
+                Log.w(TAG, "seedr purgeAll " + t);
+            }
+        }
+        return total;
+    }
+
     /** 从 folders/files 数组里按名字挑出来，逐个 delete。 */
     private static int delEach(String tok, JSONArray arr, String type, String name) {
         if (arr == null) return 0;

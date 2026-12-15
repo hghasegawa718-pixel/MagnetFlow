@@ -508,8 +508,11 @@ public final class LiveTask {
             if (appCtx != null) {
                 String ln = line;
                 String nm = name;
-                android.util.Log.i("CloudPurge", "finish 触发云端清理 line=" + ln + " name=" + nm);
-                com.coretools.magnet.CloudPurge.purgeAsync(appCtx, ln, nm);
+                // 磁力宅不自动删：有人拿免费号登录自用，和批量注册的号不一样，不能动。
+                if (!"cilizhai".equals(ln)) {
+                    android.util.Log.i("CloudPurge", "finish 触发云端清理 line=" + ln + " name=" + nm);
+                    com.coretools.magnet.CloudPurge.purgeAsync(appCtx, ln, nm);
+                }
             }
         } catch (Throwable t) {
             android.util.Log.w("CloudPurge", "finish 清理异常 " + t);

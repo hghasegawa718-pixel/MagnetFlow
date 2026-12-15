@@ -24,18 +24,25 @@ public final class CloudCleanup {
     private static final String TAG = "CloudCleanup";
     private static final String UA = "ANDROID-com.pikcloud.pikpak/1.0.13.101400 com.pikcloud.pikpak";
     /** 只删超过这个时长的对象，避免和正在跑的下载抢文件。 */
-    private static final long MIN_AGE_MS = 30 * 60 * 1000L;
+    private static final long MIN_AGE_MS = 5 * 60 * 1000L;
 
     /** 最近一次清理结果（写 cleanup.json 给界面看）。 */
     static final JSONObject LAST = new JSONObject();
 
     public static void run(final Context ctx) {
+        // 兜底清理想在下载/探测进行中跑会误删正在用的云端文件 → 有任务在跑就跳过，下轮再来。
+        if (LiveTask.running) { Log.i(TAG, "skip: task running"); return; }
         new Thread(new Runnable() {
             public void run() {
+                if (LiveTask.running) { Log.i(TAG, "skip: task running"); return; }
                 try { torbox(ctx); } catch (Throwable t) { Log.w(TAG, "torbox " + t); }
                 try { pikpak(ctx); } catch (Throwable t) { Log.w(TAG, "pikpak " + t); }
                 try { terabox(ctx); } catch (Throwable t) { Log.w(TAG, "terabox " + t); }
-                try { cilizhai(ctx); } catch (Throwable t) { Log.w(TAG, "cilizhai " + t); }
+                try {
+                    int n = SeedrPurge.purgeAll(ctx);
+                    LAST.put("seedr", n);
+                } catch (Throwable t) { Log.w(TAG, "seedr " + t); }
+                // cilizhai 不自动清：有人拿免费号自用，不能动（用户明确要求）
                 try {
                     LAST.put("ts", System.currentTimeMillis());
                     java.io.FileOutputStream fo = new java.io.FileOutputStream(
