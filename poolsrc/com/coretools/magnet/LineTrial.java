@@ -250,12 +250,18 @@ final class LineTrial {
         // 新版返回 {"wt":{...id...}}（没有 success/user_torrent_id）→ 认 wt.id 为受理成功
         JSONObject wt = j.optJSONObject("wt");
         if (id <= 0 && wt != null) id = wt.optLong("id", -1);
-        r.ok = id > 0 && (j.optBoolean("success", false) || wt != null);
+        // 「not_enough_space_added_to_wishlist」= 账号空间不够，只进了心愿单，实际下不了。
+        String rp = j.optString("reason_phrase", "");
+        boolean noSpace = rp.toLowerCase().contains("wishlist")
+                || rp.toLowerCase().contains("not_enough_space")
+                || rp.toLowerCase().contains("no_space");
+        r.ok = id > 0 && !noSpace && (j.optBoolean("success", false) || wt != null);
         if (r.ok) {
             sTok.put("seedr", tok);
             sTid.put("seedr", id);
         } else {
-            classify(r, resp);
+            if (noSpace) { r.kind = "full"; r.reason = "账号空间不足(" + rp + ")"; }
+            else classify(r, resp);
         }
         return r;
     }

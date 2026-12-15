@@ -230,6 +230,7 @@ public final class RouteSelector2 {
             } else {
                 c.verified = true;   // 规则①通过：这个种子在该线路提交成功 = 非死种
                 c.trialMs = r.ms;    // 规则④：提交耗时作速度证据（独立字段，不混 bps）
+                if (r.bps > 0) c.bps = r.bps;   // 试提交顺带测到的实测字节速率（如迅雷）
                 c.note = (c.note == null ? "" : c.note) + "；试提交 OK " + r.ms + "ms（非死种）";
             }
         }
@@ -571,7 +572,7 @@ public final class RouteSelector2 {
                         Cand cc = cloud.get(i);
                         cc.bps = bpsArr[i];
                         cc.note = (cc.note == null ? "" : cc.note)
-                                + "；直链实测 " + (cc.bps / 1024 / 1024) + "MB/s";
+                                + "；直链实测 " + String.format(java.util.Locale.US, "%.1f", cc.bps / 1024.0 / 1024.0) + "MB/s";
                     }
                 }
                 writeHud(ctx, "speed", all, live, dropArr, t0, null);
@@ -590,7 +591,7 @@ public final class RouteSelector2 {
                     if (b > 0) {
                         c.bps = b;
                         c.note = (c.note == null ? "" : c.note)
-                                + "；直链实测 " + (b / 1024 / 1024) + "MB/s";
+                                + "；直链实测 " + String.format(java.util.Locale.US, "%.1f", b / 1024.0 / 1024.0) + "MB/s";
                     }
                 }
             }
