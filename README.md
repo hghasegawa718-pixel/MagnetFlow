@@ -1,4 +1,4 @@
-# MagnetFlow
+# 磁流 MagnetFlow
 
 磁力聚合下载器——与 [MagnetScope](https://github.com)（磁迹搜索）配套的下载端：
 **Scope 负责找，Flow 负责下**。九条线路并行探测、实测最快优先，贴 magnet 即下。
