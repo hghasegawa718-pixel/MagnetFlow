@@ -59,10 +59,12 @@ public final class RouteSelector2 {
             new java.util.concurrent.ConcurrentHashMap<String, String[]>();
     private static final long MB = 1024L * 1024L;
     /** 并行测速窗口：统一读 2 秒。 */
-    private static final int READ_MS = 2000;
+    private static final int READ_MS = 5000;
     /** 每个候选最多拉 2MB，Range 头固定按这个值算。 */
-    private static final long SAMPLE = 2L * MB;
+    private static final long SAMPLE = 12L * MB;
     private static final String RANGE = "bytes=0-" + (SAMPLE - 1);
+    /** 至少读到这么多字节才算"测到了"，否则视为没有样本。 */
+    private static final long MIN_GOT = 256L * 1024L;
     private static final String UA = "PikPak/2.16.1.5956";
 
     private RouteSelector2() { }
@@ -129,6 +131,7 @@ public final class RouteSelector2 {
         long bps;
         int histSamples;   // 历史样本数，用于"死线路降级"判断
         long trialMs = -1;   // 云盘试提交耗时（-1=未试）。越快代表该线路对这个种子越"热"。
+        long ttfb;           // 本次实测的首字节延迟（ms），越小越稳
         boolean verified;      // 是否针对"这个种子"验证过（不是只看账号）
         double secRate = -1;   // 该线路秒传率（-1=无样本）；低说明"种子吃不下"
         long histBps;          // 该线路历史中位吞吐（真实下载统计）
@@ -154,6 +157,8 @@ public final class RouteSelector2 {
         public int compare(Cand a, Cand b) {
             // ① 本次实测吞吐（2MB 实拉）：谁快谁赢（规则④）。都 0 才进入下一层。
             if (a.bps != b.bps) return a.bps > b.bps ? -1 : 1;
+            // ①a 相同吞吐看首字节延迟（更小更稳）
+            if (a.ttfb != b.ttfb) return a.ttfb < b.ttfb ? -1 : 1;
             // ①b 种子级验证过的优先：未验证的（比如试提交没拿到字节、只靠历史吞吐）
             //     不能凭历史成绩压过已验证线路，否则死种会靠"昔日光环"排第一。
             if (a.verified != b.verified) return a.verified ? -1 : 1;
@@ -239,6 +244,10 @@ public final class RouteSelector2 {
         private volatile long got;
         private volatile long startAt;
         private volatile long endAt;
+        private volatile long firstAt;
+        long ttfb;
+        private volatile long warmAt;    // 预热（慢启动）结束时刻
+        private volatile long warmGot;   // 预热结束时已读字节
 
         SpeedTask(String u, CountDownLatch g, AtomicLong d) {
             url = u;
@@ -280,7 +289,13 @@ public final class RouteSelector2 {
                     if (System.currentTimeMillis() >= limit) break;
                     int n = in.read(buf);
                     if (n <= 0) break;
+                    if (firstAt == 0) { firstAt = System.currentTimeMillis(); ttfb = firstAt - startAt; }
                     got += n;
+                    // 丢慢启动：首字节后前 1 秒只预热不计入稳态吞吐
+                    if (warmAt == 0 && System.currentTimeMillis() - firstAt >= 1000L) {
+                        warmAt = System.currentTimeMillis();
+                        warmGot = got;
+                    }
                     if (got >= SAMPLE) break;
                 }
             } catch (Throwable t) {
@@ -298,9 +313,15 @@ public final class RouteSelector2 {
 
         /** 当前吞吐（B/s），主线程在超时取消后也能安全取值。 */
         long bpsNow() {
-            long s = startAt;
-            if (s <= 0) return 0;
+            // 吞吐口径：TTFB/DNS/TLS 不算；首字节后前 1 秒（TCP 慢启动）也丢掉，算稳态速率。
             long e = endAt > 0 ? endAt : System.currentTimeMillis();
+            if (warmAt > 0 && e - warmAt >= 300L) {
+                long bytes = got - warmGot;
+                if (bytes < MIN_GOT) return 0;
+                return bytes * 1000L / (e - warmAt);
+            }
+            long s = firstAt > 0 ? firstAt : startAt;
+            if (s <= 0 || got < MIN_GOT) return 0;
             long spent = e - s;
             if (spent < 1) spent = 1;
             return got * 1000L / spent;
@@ -556,6 +577,25 @@ public final class RouteSelector2 {
                 writeHud(ctx, "speed", all, live, dropArr, t0, null);
             }
         } catch (Throwable ignore) { }
+        // 其余云线（pikpak/terabox/cilizhai）测速是异步线程：等它们完成并收回实测 bps
+        try {
+            long dl2 = System.currentTimeMillis() + 40000L;
+            while (System.currentTimeMillis() < dl2 && LineTrial.speedRunning()) {
+                Thread.sleep(200L);
+            }
+            for (int i = 0; i < live.size(); i++) {
+                Cand c = live.get(i);
+                if (c.bps == 0) {
+                    long b = LineTrial.lastSpeed(c.line);
+                    if (b > 0) {
+                        c.bps = b;
+                        c.note = (c.note == null ? "" : c.note)
+                                + "；直链实测 " + (b / 1024 / 1024) + "MB/s";
+                    }
+                }
+            }
+            writeHud(ctx, "speed", all, live, dropArr, t0, null);
+        } catch (Throwable ignore) { }
         for (Object o : live) {
             try {
                 java.lang.reflect.Field fl = o.getClass().getDeclaredField("line");
@@ -750,6 +790,7 @@ public final class RouteSelector2 {
                 if (bps < 0) bps = t.bpsNow();
                 if (bps < 0) bps = 0;
                 testable.get(i).bps = bps;
+                if (tasks.get(i).ttfb > 0) testable.get(i).ttfb = tasks.get(i).ttfb;
             }
         } catch (Throwable th) {
             Log.w(TAG, "speed test " + th);

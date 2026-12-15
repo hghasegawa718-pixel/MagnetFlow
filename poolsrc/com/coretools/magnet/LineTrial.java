@@ -61,6 +61,17 @@ final class LineTrial {
     }
 
     /** 试提交成功后保留的凭据/任务 id，供"等离线→直链→2MB 实测"用。 */
+    static final java.util.Map<String, Long> sLastBps = new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    static final java.util.Set<String> sSpeedRunning = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    public static boolean speedRunning() { return !sSpeedRunning.isEmpty(); }
+
+    public static long lastSpeed(String line) {
+        Long v = sLastBps.get(line);
+        return v == null ? 0L : v.longValue();
+    }
+
     static final java.util.Map<String, String> sTok = new java.util.concurrent.ConcurrentHashMap<String, String>();
     static final java.util.Map<String, Long> sTid = new java.util.concurrent.ConcurrentHashMap<String, Long>();
 
@@ -631,6 +642,7 @@ final class LineTrial {
     private static void speedProbeTerabox(final Context ctx, final String magnet) {
         new Thread(new Runnable() {
             public void run() {
+                sSpeedRunning.add("terabox");
                 try {
                     Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
                     java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
@@ -652,6 +664,7 @@ final class LineTrial {
                         String dlink = (String) fd.get(f);
                         long bps = dlink != null && dlink.length() > 10 ? rangeSpeed(dlink) : 0L;
                         if (bps > 0) {
+                            sLastBps.put("terabox", bps);
                             RouteStats.record(ctx, "terabox", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "terabox speed bps=" + bps);
                         } else {
@@ -662,6 +675,8 @@ final class LineTrial {
                     }
                 } catch (Throwable t) {
                     android.util.Log.w("LineTrial", "speedProbeTerabox " + t);
+                } finally {
+                    sSpeedRunning.remove("terabox");
                 }
             }
         }, "tbx-speed").start();
@@ -704,6 +719,7 @@ final class LineTrial {
     private static void speedProbeCilizhai(final Context ctx, final String tok, final String btih) {
         new Thread(new Runnable() {
             public void run() {
+                sSpeedRunning.add("cilizhai");
                 long fid = 0;
                 try {
                     JSONObject add = com.coretools.magnet.CilizhaiV1.callPublic(tok,
@@ -724,6 +740,7 @@ final class LineTrial {
                         }
                         long bps = url != null && url.length() > 10 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
+                            sLastBps.put("cilizhai", bps);
                             RouteStats.record(ctx, "cilizhai", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "cilizhai speed bps=" + bps);
                         } else {
@@ -946,16 +963,29 @@ final class LineTrial {
             c.setRequestMethod("GET");
             c.setConnectTimeout(15000);
             c.setReadTimeout(20000);
-            c.setRequestProperty("Range", "bytes=0-2097151");
+            c.setRequestProperty("Range", "bytes=0-12582911");
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)");
-            long t0 = System.currentTimeMillis();
             InputStream in = c.getInputStream();
+            long t0 = System.currentTimeMillis();   // 拿到响应头才开始计时，TTFB 不算速度
+            long warmEnd = t0 + 1000L;              // 前 1 秒预热（TCP 慢启动）不计入稳态
+            long gotWarm = 0; boolean warmed = false;
             byte[] buf = new byte[16384];
             long got = 0; int n;
-            while (got < 2097152L && (n = in.read(buf)) > 0) got += n;
+            while (got < 12582912L && System.currentTimeMillis() - t0 < 5000L) {
+                if (!warmed && System.currentTimeMillis() >= warmEnd) { warmed = true; gotWarm = got; }
+                n = in.read(buf);
+                if (n <= 0) break;
+                got += n;
+            }
             in.close();
-            long ms = Math.max(1L, System.currentTimeMillis() - t0);
-            return got > 0 ? got * 1000L / ms : 0L;
+            long e = System.currentTimeMillis();
+            if (warmed && e - warmEnd >= 300L) {
+                long bytes = got - gotWarm;
+                if (bytes < 262144L) return 0L;
+                return bytes * 1000L / Math.max(1L, e - warmEnd);
+            }
+            if (got < 262144L) return 0L;
+            return got * 1000L / Math.max(1L, e - t0);
         } catch (Throwable t) { return 0L; }
         finally { if (c != null) try { c.disconnect(); } catch (Throwable ignore) { } }
     }
@@ -966,6 +996,7 @@ final class LineTrial {
             final String tid, final String uid) {
         new Thread(new Runnable() {
             public void run() {
+                sSpeedRunning.add("pikpak");
                 try {
                     String fileId = "";
                     long deadline = System.currentTimeMillis() + 60000L;
@@ -1029,6 +1060,7 @@ final class LineTrial {
                                 + " len=" + (fb == null ? -1 : fb.length()) + " urlLen=" + url.length());
                         long bps = url.length() > 0 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
+                            sLastBps.put("pikpak", bps);
                             RouteStats.record(ctx, "pikpak", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "pikpak speed bps=" + bps);
                         } else {
@@ -1046,6 +1078,8 @@ final class LineTrial {
                             + java.net.URLEncoder.encode(tid, "UTF-8") + "&delete_files=true&client_id=" + cid, dh);
                 } catch (Throwable t) {
                     android.util.Log.w("LineTrial", "speedProbePikpak " + t);
+                } finally {
+                    sSpeedRunning.remove("pikpak");
                 }
             }
         }, "pk-speed").start();
