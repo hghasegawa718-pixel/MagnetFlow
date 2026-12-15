@@ -995,11 +995,6 @@ public final class PoolMaint {
         }
         if (line.equals("pikpak")) {
             if (HeadlessFlow.sRunning) { log("  refill pikpak: busy"); return false; }
-            long next = pkNext(ctx);
-            if (System.currentTimeMillis() < next) {
-                log("  refill pikpak: SKIP 限流冷却剩 " + ((next - System.currentTimeMillis()) / 60000) + "min");
-                return false;
-            }
             log("  refill pikpak: HeadlessFlow");
             HeadlessFlow.start(ctx);
             try {
@@ -1007,7 +1002,6 @@ public final class PoolMaint {
             } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
             boolean got = HeadlessFlow.sAccessToken != null && HeadlessFlow.sAccessToken.length() > 20;
             log("  refill pikpak: " + (got ? "OK " + mask(HeadlessFlow.sEmail) : "FAIL " + HeadlessFlow.sError));
-            setPkNext(ctx, got ? 0 : System.currentTimeMillis() + 120 * 60 * 1000L);
             return got;
         }
         if (line.equals("seedr")) {
