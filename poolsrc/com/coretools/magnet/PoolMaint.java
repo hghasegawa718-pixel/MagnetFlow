@@ -443,6 +443,30 @@ public final class PoolMaint {
                     }
                     r.note = "refreshRejected http=" + http + " " + desc
                             + "；现有 token about=" + (h2 == null ? "no-captcha" : h2.code);
+                    // 修复：about 400 可能只是 access_token 被服务端吊销（风控），
+                    // 号本身没死。有密码就先试 password signin，成了就是误判，
+                    // 换新 token 继续用；只有 signin 也明确失败才判死。
+                    String pwd0 = a.get("password");
+                    if (pwd0 != null && pwd0.length() >= 6) {
+                        JSONObject sj0 = pkSigninPwd(email, pwd0);
+                        if (sj0 != null && sj0.optString("access_token", "").length() > 20) {
+                            try {
+                                if (sCtx != null) saveTokens(sCtx, "pikpak", email, sj0);
+                            } catch (Throwable t3) { Log.w(TAG, "saveTokens signin2 " + t3); }
+                            r.ok = true;
+                            r.note = "about400 但 password signin 成功（号没死，token 已换新）";
+                            return r;
+                        }
+                        String e3 = sj0 == null ? "" : sj0.optString("error", "");
+                        String d3 = sj0 == null ? "" : sj0.optString("error_description", "");
+                        String lowE3 = (e3 + " " + d3).toLowerCase();
+                        if (lowE3.contains("accessprohibited") || lowE3.contains("rate_limited")
+                                || lowE3.contains("captcha")) {
+                            r.unknown = true;
+                            r.note = "signin 临时风控/验证码限流，本轮跳过不判死";
+                            return r;
+                        }
+                    }
                     return r;
                 }
                 String low3 = (desc == null ? "" : desc).toLowerCase();
@@ -468,9 +492,10 @@ public final class PoolMaint {
                     String e2 = sj == null ? "" : sj.optString("error", "");
                     String d2 = sj == null ? "" : sj.optString("error_description", "");
                     String lowE = (e2 + " " + d2).toLowerCase();
-                    if (lowE.contains("accessprohibited") || lowE.contains("rate_limited")) {
+                    if (lowE.contains("accessprohibited") || lowE.contains("rate_limited")
+                            || lowE.contains("captcha")) {
                         r.unknown = true;
-                        r.note = "signin 也临时风控，本轮跳过不判死";
+                        r.note = "signin 也临时风控/验证码限流，本轮跳过不判死";
                         return r;
                     }
                     r.note = "refreshRejected + signin 失败（" + d2 + "）→ 真死";
