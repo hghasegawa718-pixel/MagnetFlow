@@ -451,7 +451,8 @@ public final class HeadlessFlow {
                 + "o.push('loginText='+t.length);"
                 + "return o.join(' ');})()");
         L("VUE " + vueState);
-        boolean vueOk = true; // Path A first: let PikPak create a correctly-structured captcha iframe
+        boolean vueOk = false; // force Path B: HTTP captcha/init -> txCaptcha iframe -> CDP 天御求解
+
         L("vueOk=" + vueOk);
 
         if (vueOk) {
@@ -881,7 +882,32 @@ String ifrRect = value(cdp, -1,
         L("audio ok");
 
         File mp3 = new File(sApp.getCacheDir(), "pk_cap.mp3");
-        httpDownload(audioSrc, mp3);
+        boolean gotAudio = false;
+        try {
+            // 音频域名 TLS 在本机被断（HttpURLConnection → SSLHandshakeException），
+            // 改成在天御 iframe 的同源上下文里 fetch，拿 base64 回来落盘。
+            String jsFetch = "(async()=>{try{const r=await fetch(" + JSONObject.quote(audioSrc)
+                    + ");const b=await r.arrayBuffer();const u=new Uint8Array(b);let s='';const C=0x8000;"
+                    + "for(let i=0;i<u.length;i+=C)s+=String.fromCharCode.apply(null,u.subarray(i,i+C));"
+                    + "return btoa(s);}catch(e){return 'ERR:'+e}})()";
+            JSONObject ev = new JSONObject();
+            ev.put("expression", jsFetch);
+            ev.put("awaitPromise", true);
+            ev.put("returnByValue", true);
+            ev.put("contextId", ctxId);
+            String rr = cdp.call("Runtime.evaluate", ev);
+            JSONObject ro = new JSONObject(rr).optJSONObject("result");
+            String b64 = ro == null ? null : ro.optString("value", null);
+            if (b64 != null && !b64.startsWith("ERR") && b64.length() > 1000) {
+                byte[] data = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                try (FileOutputStream fo2 = new FileOutputStream(mp3)) { fo2.write(data); }
+                gotAudio = mp3.length() > 1000;
+                L("audio via page fetch bytes=" + mp3.length());
+            } else {
+                L("page fetch audio fail: " + (b64 == null ? "null" : b64.substring(0, Math.min(120, b64.length()))));
+            }
+        } catch (Throwable te) { L("page fetch audio ex " + te); }
+        if (!gotAudio) httpDownload(audioSrc, mp3);
         L("audioBytes=" + mp3.length());
 
         String digits;
@@ -1187,6 +1213,17 @@ try { cdp.close(); } catch (Exception ignored) { }
 
 
     private String fetchTxCaptchaUrl(String email) {
+        // user.mypikpak.com 的 TLS 在本机间歇性被断（SSLHandshakeException: connection closed），
+        // 一次抖动就 abort 整条天御链 → 重试 4 次。
+        for (int attempt = 0; attempt < 4; attempt++) {
+            String u = fetchTxCaptchaUrlOnce(email);
+            if (u != null) return u;
+            try { Thread.sleep(1200L + attempt * 1500L); } catch (InterruptedException ignored) { }
+        }
+        return null;
+    }
+
+    private String fetchTxCaptchaUrlOnce(String email) {
         try {
             // ★★★ 第 68 轮决定性修复：完全照抄 PikPak 客户端的 meta 格式！
             //

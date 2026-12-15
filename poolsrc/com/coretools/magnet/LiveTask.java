@@ -528,5 +528,10 @@ public final class LiveTask {
         done = 0;
         total = 0;
         rate = 0;
+        // 任务收尾后自动跑一次兜底清理：清理逻辑里「下载中跳过」的守卫此时已放行，
+        // 把残留的云端文件清干净（cilizhai 除外）。
+        try {
+            if (appCtx != null) com.coretools.magnet.CloudCleanup.run(appCtx);
+        } catch (Throwable ignore) { }
     }
 }

@@ -32,19 +32,94 @@ public final class PkSign {
     };
 
     private static String sDev;
+    private static volatile String sLastDev;
+    public static volatile String sLastCapUrl = "";
     /** 每个 action 的 captcha_token 分开缓存（action 不同 token 不通用）。 */
     private static final java.util.Map<String, String> sTok = new java.util.HashMap<String, String>();
     private static final java.util.Map<String, Long> sTokTs = new java.util.HashMap<String, Long>();
 
+    /** 持久化 deviceId（cfg 的 pk_device_id）：每轮体检都换随机设备号会被天御判 "review"。 */
+    private static String loadPersistedDev() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof android.content.Context) {
+                android.content.SharedPreferences sp = ((android.content.Context) app)
+                        .getSharedPreferences("cfg", android.content.Context.MODE_PRIVATE);
+                String v = sp.getString("pk_device_id", "");
+                if (v != null && v.length() == 32) return v;
+                String nv = UUID.randomUUID().toString().replace("-", "");
+                sp.edit().putString("pk_device_id", nv).apply();
+                return nv;
+            }
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
     public static String deviceId() {
-        if (sDev == null) sDev = UUID.randomUUID().toString().replace("-", "");
+        if (sDev == null) {
+            sDev = loadPersistedDev();
+            if (sDev == null) sDev = UUID.randomUUID().toString().replace("-", "");
+        }
         return sDev;
     }
+
+    public static String lastDev() { return sLastDev; }
 
     public static String sign(String dev, String ts) {
         String r = CID + VER + PKG + dev + ts;
         for (String s : SALTS) r = md5(r + s);
         return "1." + r;
+    }
+
+    /** 同 sign()，但用指定的 client_version / package_name（探测服务端接受哪组 meta）。 */
+    public static String signMeta(String dev, String ts, String ver, String pkg) {
+        String r = CID + ver + pkg + dev + ts;
+        for (String s : SALTS) r = md5(r + s);
+        return "1." + r;
+    }
+
+    /** 用指定 ver/pkg 现场换一张新鲜 captcha_token（不缓存，供 signin 变体探测）。 */
+    public static synchronized String tokenWithMeta(String action, String username,
+                                                    String ver, String pkg) {
+        try {
+            long now = System.currentTimeMillis();
+            String act = action == null ? "POST:/v1/auth/signin" : action;
+            String dev = deviceId();
+            String ts = String.valueOf(now);
+            JSONObject meta = new JSONObject();
+            meta.put("captcha_sign", signMeta(dev, ts, ver, pkg));
+            meta.put("client_version", ver);
+            meta.put("package_name", pkg);
+            meta.put("user_id", "");
+            meta.put("timestamp", ts);
+            meta.put("username", username == null ? "" : username);
+            JSONObject body = new JSONObject();
+            body.put("client_id", CID);
+            body.put("action", act);
+            body.put("device_id", dev);
+            body.put("meta", meta);
+            body.put("redirect_uri", "xlaccsdk01://xbase.cloud/callback?state=harbor");
+            HttpURLConnection c = (HttpURLConnection) new URL(
+                    "https://user.mypikpak.com/v1/shield/captcha/init").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("User-Agent", UA);
+            c.setRequestProperty("X-Client-Id", CID);
+            c.setRequestProperty("X-Device-Id", dev);
+            OutputStream os = c.getOutputStream();
+            os.write(body.toString().getBytes("UTF-8"));
+            os.flush(); os.close();
+            int code = c.getResponseCode();
+            String resp = read(c, code);
+            c.disconnect();
+            if (code != 200) { Log.w(TAG, "captcha/init(meta) " + code + " " + cut(resp)); return null; }
+            String tok = new JSONObject(resp).optString("captcha_token", "");
+            return tok.length() > 20 ? tok : null;
+        } catch (Throwable t) { Log.w(TAG, "tokenWithMeta " + t); return null; }
     }
 
     private static String md5(String s) {
@@ -67,16 +142,32 @@ public final class PkSign {
         // 缓存 key 必须含 username：captcha 与 meta.username 绑定，
         // 用空 username 的旧缓存去 signin 别的账号 → 4002 meta.username。
         String ckey = act + "|u=" + (username == null ? "" : username);
-        String cached = sTok.get(ckey);
-        Long ts0 = sTokTs.get(ckey);
-        if (cached != null && ts0 != null && now - ts0 < 5 * 60 * 1000L) return cached;
+        boolean isSignin = act.contains("signin");
+        // signin 的 captcha_token 是一次性的：复用到第二次 signin 就 4002 captcha_invalid。
+        // 之前按 5 分钟缓存，第一次失败后的重试/下一轮分支拿的是同一个旧 token → 全部 4002。
+        if (!isSignin) {
+            String cached = sTok.get(ckey);
+            Long ts0 = sTokTs.get(ckey);
+            if (cached != null && ts0 != null && now - ts0 < 5 * 60 * 1000L) return cached;
+        }
         try {
-            String dev = deviceId();
-            String ts = String.valueOf(now);
+            // 报告实测（注册流程打通）：风控标记挂在 deviceId 上——全新 deviceId + 不传 captcha_sign
+            // 会拿低风险 token，signin 直接 200；旧/固定 deviceId 会被判 review→4002。
+            String dev;
+            if (isSignin) {
+                dev = UUID.randomUUID().toString().replace("-", "");
+                sLastDev = dev;
+            } else {
+                dev = deviceId();
+            }
+            // 对照报告 try_new_dev.py（signin 成功的实测脚本）：
+            //   client_version=undefined、package_name=drive.mypikpak.com、
+            //   timestamp=1796723984813（固定值）、无 captcha_sign
+            String ts = isSignin ? "1796723984813" : String.valueOf(now);
             JSONObject meta = new JSONObject();
-            meta.put("captcha_sign", sign(dev, ts));
-            meta.put("client_version", VER);
-            meta.put("package_name", PKG);
+            if (!isSignin) meta.put("captcha_sign", sign(dev, ts));
+            meta.put("client_version", isSignin ? "undefined" : VER);
+            meta.put("package_name", isSignin ? "drive.mypikpak.com" : PKG);
             meta.put("user_id", "");
             meta.put("timestamp", ts);
             meta.put("username", username == null ? "" : username);
@@ -97,6 +188,7 @@ public final class PkSign {
             c.setRequestProperty("Content-Type", "application/json");
             c.setRequestProperty("User-Agent", UA);
             c.setRequestProperty("X-Client-Id", CID);
+            c.setRequestProperty("X-Client-Version", "1.0.0");
             c.setRequestProperty("X-Device-Id", dev);
             OutputStream os = c.getOutputStream();
             os.write(body.toString().getBytes("UTF-8"));
@@ -105,8 +197,13 @@ public final class PkSign {
             String resp = read(c, code);
             c.disconnect();
             if (code != 200) { Log.w(TAG, "captcha/init " + code + " " + cut(resp)); return null; }
-            String tok = new JSONObject(resp).optString("captcha_token", "");
-            if (tok.length() > 20) { sTok.put(ckey, tok); sTokTs.put(ckey, now); return tok; }
+            JSONObject rj = new JSONObject(resp);
+            String tok = rj.optString("captcha_token", "");
+            sLastCapUrl = rj.optString("url", "");
+            if (tok.length() > 20) {
+                if (!isSignin) { sTok.put(ckey, tok); sTokTs.put(ckey, now); }
+                return tok;
+            }
         } catch (Throwable t) { Log.w(TAG, "token err " + t); }
         return null;
     }

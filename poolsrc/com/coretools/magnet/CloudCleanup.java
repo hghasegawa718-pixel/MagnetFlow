@@ -29,6 +29,17 @@ public final class CloudCleanup {
     /** 最近一次清理结果（写 cleanup.json 给界面看）。 */
     static final JSONObject LAST = new JSONObject();
 
+    private static void saveLast(Context ctx) {
+        try {
+            LAST.put("ts", System.currentTimeMillis());
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(ctx.getFilesDir(), "cleanup.json"), false);
+            fo.write(LAST.toString().getBytes("UTF-8"));
+            fo.flush();
+            fo.close();
+        } catch (Throwable ignore) { }
+    }
+
     public static void run(final Context ctx) {
         // 兜底清理想在下载/探测进行中跑会误删正在用的云端文件 → 有任务在跑就跳过，下轮再来。
         if (LiveTask.running) { Log.i(TAG, "skip: task running"); return; }
@@ -36,12 +47,16 @@ public final class CloudCleanup {
             public void run() {
                 if (LiveTask.running) { Log.i(TAG, "skip: task running"); return; }
                 try { torbox(ctx); } catch (Throwable t) { Log.w(TAG, "torbox " + t); }
+                saveLast(ctx);
                 try { pikpak(ctx); } catch (Throwable t) { Log.w(TAG, "pikpak " + t); }
+                saveLast(ctx);
                 try { terabox(ctx); } catch (Throwable t) { Log.w(TAG, "terabox " + t); }
+                saveLast(ctx);
                 try {
                     int n = SeedrPurge.purgeAll(ctx);
                     LAST.put("seedr", n);
                 } catch (Throwable t) { Log.w(TAG, "seedr " + t); }
+                saveLast(ctx);
                 // cilizhai 不自动清：有人拿免费号自用，不能动（用户明确要求）
                 try {
                     LAST.put("ts", System.currentTimeMillis());
@@ -248,6 +263,23 @@ public final class CloudCleanup {
     // ---------------- 工具 ----------------
     private static boolean oldEnough(String ts) {
         if (ts == null || ts.length() == 0) return true;
+        // ISO/常见日期串（如 2026-12-15T13:46:00Z / 2026-12-15 13:46:00）先按日期解析，
+        // 否则 strip 数字会得到 14 位"毫秒"→被当成未来时间，永远删不掉（torbox 残留就是这样留下来的）。
+        if (ts.indexOf('-') > 0) {
+            String[] fmts = {"yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss",
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss'Z'"};
+            for (String f : fmts) {
+                try {
+                    java.text.SimpleDateFormat df = new java.text.SimpleDateFormat(f,
+                            java.util.Locale.US);
+                    df.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                    java.util.Date d = df.parse(ts.replace("Z", "").replace("+00:00", ""));
+                    if (d != null && d.getTime() > 0) {
+                        return System.currentTimeMillis() - d.getTime() > MIN_AGE_MS;
+                    }
+                } catch (Throwable ignore) { }
+            }
+        }
         long v = 0;
         try { v = Long.parseLong(ts.replaceAll("[^0-9]", "")); } catch (Throwable t) { return true; }
         if (v <= 0) return true;
@@ -384,7 +416,7 @@ public final class CloudCleanup {
         String html = "", browserId = "";
         try {
             HttpURLConnection c = (HttpURLConnection) new URL("https://www.terabox.com/main").openConnection();
-            c.setConnectTimeout(20000); c.setReadTimeout(30000);
+            c.setConnectTimeout(8000); c.setReadTimeout(10000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             c.setRequestProperty("Cookie", "ndus=" + ndus);
@@ -422,7 +454,7 @@ public final class CloudCleanup {
         try {
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             c.setRequestMethod("POST");
-            c.setConnectTimeout(20000); c.setReadTimeout(30000);
+            c.setConnectTimeout(8000); c.setReadTimeout(10000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
             c.setRequestProperty("Cookie", "ndus=" + ndus

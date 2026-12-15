@@ -129,6 +129,7 @@ public final class PoolMaint {
         if (isRunning()) { log("already running"); return; }
         sRunning = true;
         sStartedAt = System.currentTimeMillis();
+        sHeadlessTries = 0;
         new Thread(new Runnable() {
             public void run() {
                 BUF.setLength(0);
@@ -341,12 +342,125 @@ public final class PoolMaint {
         return r;
     }
 
+
+    /** 用这个 access_token 查一次 about 的 quota，填 freeGb 并在 note 里显示 free。 */
+    private static void fillQuota(Res r, Map<String, String> a, String at) {
+        try {
+            if (r == null || a == null || at == null || at.length() < 20) return;
+            String cid = a.get("client_id");
+            boolean pc = cid != null && cid.contains("YvtoWO6GNHiuCl7x");
+            String dev = a.get("device_id");
+            Http h;
+            if (pc) {
+                if (dev == null || dev.length() != 32) { dev = pcDeviceId(); a.put("device_id", dev); }
+                String cap = pkCaptchaPc("GET:https://api-drive.mypikpak.com/drive/v1/about", dev,
+                        com.coretools.magnet.PkSign.userIdOf(at));
+                h = cap == null ? null
+                        : get0Pc("https://api-drive.mypikpak.com/drive/v1/about", at, cap, dev);
+            } else {
+                String cap = pkCaptcha("GET:https://api-drive.mypikpak.com/drive/v1/about");
+                h = cap == null ? null : get0("https://api-drive.mypikpak.com/drive/v1/about", at, cap);
+            }
+            if (h == null || h.code != 200) return;
+            JSONObject q = new JSONObject(h.body).optJSONObject("quota");
+            long lim = q == null ? 0 : parseLong(q.optString("limit"));
+            long use = q == null ? 0 : parseLong(q.optString("usage"));
+            r.freeGb = (lim - use) / 1024.0 / 1024.0 / 1024.0;
+            r.note = (r.note == null ? "" : r.note)
+                    + String.format(java.util.Locale.US, " free=%.1fG", r.freeGb);
+        } catch (Throwable ignore) { }
+    }
+
+
+    /** WebView 过天御验证码后 signin（之前实现过、用于已注册邮箱转 signin 的那条链）。 */
+    static int sHeadlessTries = 0;
+
+    private static void headlessLog(String s) {
+        try {
+            if (sCtx == null) return;
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(sCtx.getFilesDir(), "headless_signin.log"), true);
+            fo.write((new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date())
+                    + " " + s + "\n").getBytes("UTF-8"));
+            fo.close();
+        } catch (Throwable ignore) { }
+    }
+
+    private static JSONObject headlessSignin(Context ctx, String email, String pwd) {
+        JSONObject o = new JSONObject();
+        try {
+            if (ctx == null) ctx = sCtx;
+            if (sHeadlessTries >= 1) { o.put("error", "skip(limit)"); return o; }
+            sHeadlessTries++;
+            String dev = PkSign.deviceId();
+            String ts = String.valueOf(System.currentTimeMillis());
+            String sg = PkSign.sign(dev, ts);
+            HeadlessFlow.start(ctx, null, email, dev, ts, sg);
+            boolean ok = HeadlessFlow.sDone.await(180, java.util.concurrent.TimeUnit.SECONDS);
+            String sl = HeadlessFlow.sLog;
+            if (sl != null && sl.length() > 600) sl = sl.substring(sl.length() - 600);
+            headlessLog(email.substring(0, Math.min(3, email.length())) + " ok=" + ok
+                    + " stage=" + HeadlessFlow.sStage + " err=" + HeadlessFlow.sLastError
+                    + " tokLen=" + (HeadlessFlow.sAccessToken == null ? -1 : HeadlessFlow.sAccessToken.length())
+                    + " log=" + (sl == null ? "" : sl.replace("\n", " | ")));
+            if (ok && HeadlessFlow.sAccessToken != null && HeadlessFlow.sAccessToken.length() > 20) {
+                o.put("access_token", HeadlessFlow.sAccessToken);
+                if (HeadlessFlow.sRefreshToken != null) o.put("refresh_token", HeadlessFlow.sRefreshToken);
+                if (HeadlessFlow.sUserId != null) o.put("sub", HeadlessFlow.sUserId);
+                return o;
+            }
+            o.put("error", "headless_fail stage=" + HeadlessFlow.sStage + " err=" + HeadlessFlow.sLastError);
+        } catch (Throwable t) { try { o.put("error", "headless_ex " + t); } catch (Throwable ignore) { } }
+        return o;
+    }
+
     private static Res checkPikpak(Context ctx, Map<String, String> a) throws Exception {
         Res r = new Res();
         String email = String.valueOf(a.get("email"));
         boolean ownedInFile = fileHasEmail(ctx, "pikpak", email);
 
         if (ownedInFile) {
+            // 快速路径：access_token 还没过期就先用它查 about，
+            // 不再每轮都 refresh/signin（这两个都要 captcha，多号同轮容易触发风控）
+            String atFast = a.get("access_token");
+            if (atFast != null && atFast.length() > 20
+                    && !com.coretools.magnet.JwtCheck.expired(atFast)) {
+                String cidF = a.get("client_id");
+                boolean pcF = cidF != null && cidF.contains("YvtoWO6GNHiuCl7x");
+                String devF = a.get("device_id");
+                if (pcF && (devF == null || devF.length() != 32)) {
+                    devF = pcDeviceId();
+                    a.put("device_id", devF);
+                }
+                Http hF;
+                if (pcF) {
+                    String capF = pkCaptchaPc("GET:https://api-drive.mypikpak.com/drive/v1/about",
+                            devF, com.coretools.magnet.PkSign.userIdOf(atFast));
+                    hF = capF == null ? null
+                            : get0Pc("https://api-drive.mypikpak.com/drive/v1/about", atFast, capF, devF);
+                } else {
+                    String capF = pkCaptcha("GET:https://api-drive.mypikpak.com/drive/v1/about");
+                    hF = capF == null ? null
+                            : get0("https://api-drive.mypikpak.com/drive/v1/about", atFast, capF);
+                }
+                if (hF != null && hF.code == 200) {
+                    r.ok = true;
+                    r.note = "about=200 (token 未过期，直接查)";
+                    try {
+                        JSONObject q = new JSONObject(hF.body).optJSONObject("quota");
+                        long lim = q == null ? 0 : parseLong(q.optString("limit"));
+                        long use = q == null ? 0 : parseLong(q.optString("usage"));
+                        r.freeGb = (lim - use) / 1024.0 / 1024.0 / 1024.0;
+                        r.note += String.format(java.util.Locale.US, " free=%.1fG", r.freeGb);
+                    } catch (Throwable ignore) { }
+                    return r;
+                }
+                if (hF == null) {
+                    r.unknown = true;
+                    r.note = "captcha不可用(限流)，token 未过期，下轮再查";
+                    return r;
+                }
+            }
             // 文件里的号：可以轮换并回写
             JSONObject rf = pkRefresh(a);
             if (rf != null && rf.optString("access_token", "").length() > 20) {
@@ -428,6 +542,7 @@ public final class PoolMaint {
                             long lim = q == null ? 0 : parseLong(q.optString("limit"));
                             long use = q == null ? 0 : parseLong(q.optString("usage"));
                             r.freeGb = (lim - use) / 1024.0 / 1024.0 / 1024.0;
+                            r.note += String.format(java.util.Locale.US, " free=%.1fG", r.freeGb);
                         } catch (Throwable ignore) { }
                         return r;
                     }
@@ -455,6 +570,7 @@ public final class PoolMaint {
                             } catch (Throwable t3) { Log.w(TAG, "saveTokens signin2 " + t3); }
                             r.ok = true;
                             r.note = "about400 但 password signin 成功（号没死，token 已换新）";
+                            fillQuota(r, a, sj0.optString("access_token", ""));
                             return r;
                         }
                         String e3 = sj0 == null ? "" : sj0.optString("error", "");
@@ -487,13 +603,27 @@ public final class PoolMaint {
                         } catch (Throwable t2) { Log.w(TAG, "saveTokens signin " + t2); }
                         r.ok = true;
                         r.note = "rt 失效但 password signin 成功（号没死，token 已换新）";
+                        fillQuota(r, a, sj.optString("access_token", ""));
                         return r;
                     }
                     String e2 = sj == null ? "" : sj.optString("error", "");
                     String d2 = sj == null ? "" : sj.optString("error_description", "");
                     String lowE = (e2 + " " + d2).toLowerCase();
-                    if (lowE.contains("accessprohibited") || lowE.contains("rate_limited")
-                            || lowE.contains("captcha")) {
+                    if (lowE.contains("captcha")) {
+                        // 服务端判 captcha_invalid(4002)：本地 PkSign 的 captcha_token 已不被接受，
+                        // 走之前实现过的 WebView+CDP 天御验证码链路换真 ticket → signin
+                        JSONObject hs = headlessSignin(ctx, email, pwd);
+                        if (hs.optString("access_token", "").length() > 20) {
+                            try { if (sCtx != null) saveTokens(sCtx, "pikpak", email, hs); } catch (Throwable ignore) { }
+                            r.ok = true;
+                            r.note = "HeadlessFlow(WebView) signin 成功（captcha 4002 绕过）";
+                            return r;
+                        }
+                        r.unknown = true;
+                        r.note = "signin captcha 4002；HeadlessFlow 也失败(" + hs.optString("error", "") + ")";
+                        return r;
+                    }
+                    if (lowE.contains("accessprohibited") || lowE.contains("rate_limited")) {
                         r.unknown = true;
                         r.note = "signin 也临时风控/验证码限流，本轮跳过不判死";
                         return r;
@@ -634,6 +764,13 @@ public final class PoolMaint {
             String plan = "";
             try { plan = new JSONObject(h.body).optString("plan", ""); } catch (Throwable ignore) { }
             r.note = "http=200 plan=" + plan;
+            try {
+                Http m = get0("https://api.torbox.app/v1/api/torrents/mylist?bypass_cache=true", at, null);
+                if (m != null && m.code == 200) {
+                    org.json.JSONArray da = new JSONObject(m.body).optJSONArray("data");
+                    r.note += " cloud=" + (da == null ? 0 : da.length());
+                }
+            } catch (Throwable ignore) { }
             return r;
         }
         if (h.code == 401 || h.code == 403) { r.note = "http=" + h.code; return r; }
@@ -791,6 +928,7 @@ public final class PoolMaint {
                 // 登录成功顺手清云端旧任务，释放 2GB 配额
                 int freed = sweepSeedrTasks(c);
                 if (freed > 0) r.note += " 清理=" + freed;
+                if (lastSeedrTasks >= 0) r.note += " cloud=" + lastSeedrTasks;
             }
         } catch (Throwable t) {
             r.unknown = true;
@@ -802,6 +940,8 @@ public final class PoolMaint {
     }
 
     /** 清掉 seedr 云端已完成/失败的旧任务，释放配额。复用已登录连接的 cookie。 */
+    static int lastSeedrTasks = -1;
+
     private static int sweepSeedrTasks(java.net.HttpURLConnection loginConn) {
         String ck = null;
         try {
@@ -824,6 +964,7 @@ public final class PoolMaint {
         long now = System.currentTimeMillis();
         try {
             org.json.JSONArray arr = new org.json.JSONObject(tasks).optJSONArray("tasks");
+            lastSeedrTasks = arr == null ? 0 : arr.length();
             if (arr == null) return 0;
             for (int i = 0; i < arr.length(); i++) {
                 org.json.JSONObject t = arr.optJSONObject(i);
@@ -1260,6 +1401,54 @@ public final class PoolMaint {
      * 实测（2026-12-14）：批量注册的两个号 rt 全 4126，但 password signin 都能成功 ——
      * 号没死，只是 token 层失效。signin 的 captcha meta.username 必须等于邮箱。
      */
+
+    /** 变体探测：把同一个 password signin 用不同 captcha 传法发一遍，看哪种能过（当前 4002）。 */
+    private static String[] pkSigninTry(String email, String pwd, String cap,
+                                        boolean bodyTok, boolean headerTok) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("client_id", PK_CLIENT);
+            body.put("client_secret", "1NIH5R1IEe2pAxZE3hv3uA");
+            body.put("grant_type", "password");
+            body.put("username", email);
+            body.put("password", pwd);
+            if (bodyTok && cap != null) body.put("captcha_token", cap);
+            HttpURLConnection c = (HttpURLConnection) new URL(
+                    "https://user.mypikpak.com/v1/auth/signin").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(25000);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("User-Agent", PK_UA);
+            c.setRequestProperty("X-Client-Id", PK_CLIENT);
+            c.setRequestProperty("X-Device-Id",
+                    PkSign.lastDev() != null ? PkSign.lastDev() : PkSign.deviceId());
+            if (headerTok && cap != null) c.setRequestProperty("X-Captcha-Token", cap);
+            OutputStream os = c.getOutputStream();
+            os.write(body.toString().getBytes("UTF-8"));
+            os.flush(); os.close();
+            int code = c.getResponseCode();
+            String resp = read(c, code);
+            c.disconnect();
+            return new String[]{String.valueOf(code), resp == null ? "" : resp};
+        } catch (Throwable t) {
+            return new String[]{"-1", String.valueOf(t)};
+        }
+    }
+
+    private static void pkLogSignin(String tag, String[] r) {
+        try {
+            String line = tag + " http=" + r[0] + " resp="
+                    + (r[1] == null ? "" : r[1].substring(0, Math.min(2000, r[1].length()))) + "\n";
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    sCtx.getFilesDir() + "/pksign.log", true);
+            fo.write(line.getBytes("UTF-8"));
+            fo.close();
+            Log.i(TAG, "pkSignin " + line);
+        } catch (Throwable ignore) { }
+    }
+
     private static JSONObject pkSigninPwd(String email, String pwd) {
         if (email == null || pwd == null || email.length() < 5 || pwd.length() < 6) return null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -1272,6 +1461,7 @@ public final class PoolMaint {
                 body.put("grant_type", "password");
                 body.put("username", email);
                 body.put("password", pwd);
+                body.put("captcha_token", cap);   // 报告脚本：captcha_token 放 body
                 HttpURLConnection c = (HttpURLConnection) new URL(
                         "https://user.mypikpak.com/v1/auth/signin").openConnection();
                 c.setRequestMethod("POST");
@@ -1281,24 +1471,60 @@ public final class PoolMaint {
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setRequestProperty("User-Agent", PK_UA);
                 c.setRequestProperty("X-Client-Id", PK_CLIENT);
-                c.setRequestProperty("X-Device-Id", PkSign.deviceId());
-                c.setRequestProperty("X-Captcha-Token", cap);
+                c.setRequestProperty("X-Client-Version", "1.0.0");
+                c.setRequestProperty("X-Device-Id",
+                        PkSign.lastDev() != null ? PkSign.lastDev() : PkSign.deviceId());
                 OutputStream os = c.getOutputStream();
                 os.write(body.toString().getBytes("UTF-8"));
                 os.flush(); os.close();
                 int code = c.getResponseCode();
                 String resp = read(c, code);
                 c.disconnect();
-                Log.i(TAG, "pkSignin http=" + code + " resp=" + (resp == null ? "" : resp.length() > 220 ? resp.substring(0, 220) : resp));
+                Log.i(TAG, "pkSignin capLen=" + cap.length() + " capUrl=" + (PkSign.sLastCapUrl == null ? 0 : PkSign.sLastCapUrl.length()) + " http=" + code + " resp=" + (resp == null ? "" : resp.length() > 2000 ? resp.substring(0, 2000) : resp));
                 try {
                     java.io.FileOutputStream fo = new java.io.FileOutputStream(
                             sCtx.getFilesDir() + "/pksign.log", true);
-                    fo.write(("http=" + code + " resp=" + (resp == null ? "" : resp.length() > 220 ? resp.substring(0, 220) : resp) + "\n").getBytes("UTF-8"));
+                    fo.write(("http=" + code + " capLen=" + cap.length() + " capUrl=" + (PkSign.sLastCapUrl == null ? 0 : PkSign.sLastCapUrl.length()) + " resp=" + (resp == null ? "" : resp.length() > 2000 ? resp.substring(0, 2000) : resp) + "\n").getBytes("UTF-8"));
                     fo.close();
                 } catch (Throwable ignore) { }
                 if (code == 200 && resp != null) {
                     JSONObject j = new JSONObject(resp);
                     if (j.optString("access_token", "").length() > 20) return j;
+                }
+                if (code == 400 && resp != null && resp.contains("4002")) {
+                    try {
+                        String[] vB = pkSigninTry(email, pwd,
+                                PkSign.token("POST:/v1/auth/signin", email), true, true);
+                        pkLogSignin("B(body+header)", vB);
+                        if ("200".equals(vB[0])) {
+                            JSONObject jb = new JSONObject(vB[1]);
+                            if (jb.optString("access_token", "").length() > 20) return jb;
+                        }
+                        String[] vC = pkSigninTry(email, pwd,
+                                PkSign.token("POST:/v1/auth/signin", email), true, false);
+                        pkLogSignin("C(bodyOnly)", vC);
+                        if ("200".equals(vC[0])) {
+                            JSONObject jc = new JSONObject(vC[1]);
+                            if (jc.optString("access_token", "").length() > 20) return jc;
+                        }
+                        // 低风险 token（capUrl 空，如 367 字符）有约 40% 概率直接 200；review 是账号级的，
+                        // 换新 deviceId 重新换 token 再试几次能过；拿到 url 的高风险 token 只能走天御。
+                        if (PkSign.sLastCapUrl != null && PkSign.sLastCapUrl.length() == 0) {
+                            for (int ri = 0; ri < 4; ri++) {
+                                String rc2 = PkSign.token("POST:/v1/auth/signin", email);
+                                if (rc2 == null) break;
+                                if (PkSign.sLastCapUrl != null && PkSign.sLastCapUrl.length() > 0) break;
+                                String[] rv = pkSigninTry(email, pwd, rc2, true, false);
+                                pkLogSignin("S" + (ri + 1), rv);
+                                if ("200".equals(rv[0])) {
+                                    JSONObject jr = new JSONObject(rv[1]);
+                                    if (jr.optString("access_token", "").length() > 20) return jr;
+                                }
+                                try { Thread.sleep(800L); } catch (Throwable ignore) { }
+                            }
+                        }
+
+                    } catch (Throwable ignore) { }
                 }
                 JSONObject o = new JSONObject();
                 o.put("_http", code);
