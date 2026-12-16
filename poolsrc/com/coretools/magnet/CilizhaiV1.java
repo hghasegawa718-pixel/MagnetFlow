@@ -516,6 +516,7 @@ public final class CilizhaiV1 {
                 purgeFid(token, subFid);
             }
             purgeFid(token, rootFid);
+            try { TaskStore.addFiles(LiveTask.appCtx, "cilizhai", dir, 0); } catch (Throwable ignore) { }   // 单文件也入库
             if (chosen.size() == 1) listener.onDone(target, doneAll);
             else {
                 try { TaskStore.addFiles(LiveTask.appCtx, "cilizhai", dir, 0); } catch (Throwable ignore) { }
