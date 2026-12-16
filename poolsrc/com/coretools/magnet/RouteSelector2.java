@@ -452,6 +452,17 @@ public final class RouteSelector2 {
             }
 
             if (!c.hit) {
+                // p2sp 的「无内容 SHA1（索引未命中或节点不可达）」分不清是真没有还是暂时不可达，
+                // 不能当死种丢掉：保留候选（排序压后）可重试。
+                if ("p2sp".equals(c.line) && c.detail != null
+                        && (c.detail.contains("无内容 SHA1") || c.detail.contains("索引未命中")
+                            || c.detail.contains("不可达"))) {
+                    c.note = (c.note == null ? "" : c.note)
+                            + "P2SP 索引未命中或节点不可达（不确定，可重试，排序压后）";
+                    c.limited = true;
+                    live.add(c);
+                    continue;
+                }
                 // 线路级判定：BT 无 peer 只说明本机 P2P 拿不到，跟云端能不能秒传无关
                 String why = "bt".equals(c.line) ? "BT 无 peer（不影响云端）"
                         : (isDiskLine(c.line) ? "直连源不可用" : "云端不可用");
