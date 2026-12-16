@@ -171,82 +171,17 @@ public final class CilizhaiV1 {
                     + (url == null ? "未命中" : ("命中 len=" + url.length())));
             SubmitLog.log("cilizhai download action url=" + (url == null ? "null" : ("len=" + url.length())));
 
-            // high_res 返回的是 cilizhai-a1-*.qiankun6.com，跟 amon 一样：
-            //   · body 逐字节 ^1（实测 Range 0-15 = 01 01 01 1d 67 75 78 71…，
-            //     XOR1 后是 00 00 00 1c 66 74 79 70 mp42，标准 MP4 头）
-            //   · 支持 1MB Range（实测 1024/65536/262144/1048576 全部 100% 收满）
-            // 不在这场设的话，下面 play_video 分支会被整个跳过，
-            // xor1 一直是 false → 落盘全是乱码；bigBlock 一直是 false → 4KB 块。
-            boolean highRes = url != null && url.indexOf("qiankun6.com") > 0;
-
-            // 4. 轮询要直链（刚入库时可能还没就绪）
-            String url2 = null;
+            if (url == null) {
+                // 只要原片直链（high_res）；拿不到就判本线失败，不下载转码预览
+                SubmitLog.log("cilizhai no original link (high_res miss) -> fail line");
+                Log.w(TAG, "[cilizhai-v1] 原片直链未命中，不下载预览");
+                return false;
+            }
+            boolean highRes = url.indexOf("qiankun6.com") > 0;
             String cookie = null;
             boolean xor1 = false;
             boolean bigBlock = false;
-            long deadline = System.currentTimeMillis() + TRANSFER_TIMEOUT_MS;
-            while (System.currentTimeMillis() < deadline) {
-                if (LiveTask.cancelled()) {
-                    Log.i(TAG, "[cilizhai-v1] 用户取消，停止轮询");
-                    return false;
-                }
-                JSONObject pv = call(token, "cloud/play_video",
-                        new String[]{"fid", String.valueOf(fid)});
-                if (pv != null) {
-                    String u = pv.optString("video_url", "");
-                    if (u.length() > 20) {
-                        url2 = u.replace("\\/", "/");
-                        // play_video 会下发 headers（含 cookie: __uus=...），
-                        // 不带它去请求视频会被当成陌生客户端，慢到不可用。
-                        cookie = pickCookie(pv);
-                        // amon 后端 is_encrypted=true：body 逐字节 ^1。
-                        // kk 后端是 false，不需要。
-                        xor1 = pv.optBoolean("is_encrypted", false);
-                        String src = pv.optString("source", "").split(":")[0];
-                        // ltp_ifh（PikPak 后端，1080p 那条）的 video_url 形如
-                        //   http://<ip>:12000?q=<URL编码的 mypikpak 明文直链>
-                        // 剥掉外层 ?q= 后直连内层，明文无 XOR1。
-                        if ("ltp_ifh".equals(src) && u.indexOf("?q=") > 0) {
-                            String inner = java.net.URLDecoder.decode(
-                                    u.substring(u.indexOf("?q=") + 3), "UTF-8");
-                            if (inner.length() > 20 && inner.startsWith("http")) {
-                                Log.i(TAG, "[cilizhai-v1] ltp_ifh 剥内层 len="
-                                        + inner.length() + " host="
-                                        + new java.net.URL(inner).getHost());
-                                url2 = inner;
-                                xor1 = false;
-                                bigBlock = true;   // mypikpak CDN 支持大块
-                                break;
-                            }
-                        }
-                        // amon 走 offline.qiankun6.com，也支持大块
-                        bigBlock = "amon".equals(src);
-                        Log.i(TAG, "[cilizhai-v1] source=" + src + " xor1=" + xor1
-                                + " bigBlock=" + bigBlock);
-                        break;
-                    }
-                    String code = pv.optString("code", "");
-                    Log.i(TAG, "[cilizhai-v1] play_video code=" + code);
-                    SubmitLog.log("cilizhai play_video code=" + code);
-                }
-                try {
-                    Thread.sleep(POLL_MS);
-                } catch (InterruptedException e) {
-                    return false;
-                }
-            }
-            if (url == null) {
-                if (url2 == null) {
-                    Log.w(TAG, "[cilizhai-v1] 等直链超时");
-                    SubmitLog.log("cilizhai wait url timeout");
-                    return false;
-                }
-                // download action 没命中，退回 play_video 的结果
-                url = url2;
-                if (url.indexOf("?q=") < 0 && url.indexOf("mypikpak.com") > 0) {
-                    bigBlock = true;   // 内层 mypikpak CDN 用大块
-                }
-            }
+
             Log.i(TAG, "[cilizhai-v1] 直链就绪 len=" + url.length()
                     + " cookie=" + (cookie == null ? "无" : "有(" + cookie.length() + ")"));
             SubmitLog.log("cilizhai url ready len=" + url.length() + " cookie=" + (cookie == null ? 0 : cookie.length()));
@@ -256,6 +191,12 @@ public final class CilizhaiV1 {
             // 后两块必然 416 REQUESTED RANGE NOT SATISFIABLE，整单失败。
             // 下载前必须用直链自己的长度。
             long real = probeLength(url, proxyOf(engine));
+            if (real > 0 && size > 0 && real < size * 9 / 10) {
+                // 拿到的是转码预览流（实测 30MB vs 原片 276MB）→ 不下载、判本线失败
+                SubmitLog.log("cilizhai preview stream rejected real=" + real + " seed=" + size);
+                Log.w(TAG, "[cilizhai-v1] 预览流拒收 real=" + real + " seed=" + size);
+                return false;
+            }
             if (real > 0) {
                 Log.i(TAG, "[cilizhai-v1] 直链实际长度=" + real
                         + "（种子标注 " + size + "）");
@@ -439,37 +380,22 @@ public final class CilizhaiV1 {
                 long fsz = f.optLong("size", 0);
                 Log.i(TAG, "[cilizhai-v1] 多文件 " + (i + 1) + "/" + chosen.size()
                         + " " + fname + " fid=" + subFid);
-                String url = null, cookie = null;
+                String url = null;
+                String cookie = null;
                 boolean xor1 = false, bigBlock = false;
                 long deadline = System.currentTimeMillis() + TRANSFER_TIMEOUT_MS;
-                while (System.currentTimeMillis() < deadline) {
+                while (System.currentTimeMillis() < deadline && url == null) {
                     if (LiveTask.cancelled()) { listener.onError("[cilizhai-v1] 已取消"); return 1; }
-                    JSONObject pv = call(token, "cloud/play_video", new String[]{"fid", String.valueOf(subFid)});
-                    if (pv != null) {
-                        String u = pv.optString("video_url", "");
-                        if (u.length() > 20) {
-                            url = u.replace("\\/", "/");
-                            cookie = pickCookie(pv);
-                            xor1 = pv.optBoolean("is_encrypted", false);
-                            String src = pv.optString("source", "").split(":")[0];
-                            if ("ltp_ifh".equals(src) && url.indexOf("?q=") > 0) {
-                                String inner = java.net.URLDecoder.decode(
-                                        url.substring(url.indexOf("?q=") + 3), "UTF-8");
-                                if (inner.length() > 20 && inner.startsWith("http")) {
-                                    url = inner;
-                                    xor1 = false;
-                                    bigBlock = true;
-                                }
-                            }
-                            if (url.indexOf("qiankun6.com") > 0) { xor1 = true; bigBlock = true; }
-                            bigBlock = bigBlock || "amon".equals(src);
-                            break;
-                        }
-                    }
-                    try { Thread.sleep(POLL_MS); } catch (InterruptedException ie) { return 1; }
+                    url = tryDownloadAction(token, subFid);
+                    if (url == null) { try { Thread.sleep(POLL_MS); } catch (InterruptedException ie) { return 1; } }
                 }
-                if (url == null) { listener.onError("[cilizhai-v1] 等直链超时 " + fname); return 1; }
+                if (url == null) { listener.onError("[cilizhai-v1] 原片直链未命中 " + fname); return 1; }
+                if (url.indexOf("qiankun6.com") > 0) { xor1 = true; bigBlock = true; }
                 long real = probeLength(url, proxyOf(engine));
+                if (real > 0 && fsz > 0 && real < fsz * 9 / 10) {
+                    listener.onError("[cilizhai-v1] 预览流拒收 " + fname + " real=" + real + " seed=" + fsz);
+                    return 1;
+                }
                 if (real > 0) fsz = real;
                 File sub = chosen.size() > 1 ? Settings.subPath(dir, fname) : target;
                 final long base = doneAll;
@@ -1396,24 +1322,7 @@ public final class CilizhaiV1 {
             Log.i(TAG, "[cilizhai-v1] high_res 命中 len=" + u.length());
             return u;
         }
-        // 兜底：老端点
-        try {
-            JSONObject r = callPlat(token, "app",
-                    "cloud/get_play_link_zhangfei_download",
-                    new String[]{"action", "download", "fid", String.valueOf(fid)});
-            if (r == null) return null;
-            String code = r.optString("code", "");
-            if (!"SUCCESS".equals(code)) {
-                Log.i(TAG, "[cilizhai-v1] download action code=" + code);
-                return null;
-            }
-            String u2 = r.optString("video_url", "");
-            if (u2.length() < 20) return null;
-            return u2.replace("\\/", "/");
-        } catch (Throwable t) {
-            Log.w(TAG, "[cilizhai-v1] tryDownloadAction " + t);
-            return null;
-        }
+        return null;
     }
 
     /**
@@ -1543,11 +1452,13 @@ public final class CilizhaiV1 {
             String code = r.optString("code", "");
             if (!"SUCCESS".equals(code)) {
                 Log.i(TAG, "[cilizhai-v1] high_res code=" + code);
+                SubmitLog.log("cilizhai high_res code=" + code);
                 return null;
             }
             org.json.JSONArray ds = r.optJSONArray("datas");
             if (ds == null || ds.length() == 0) {
                 Log.i(TAG, "[cilizhai-v1] high_res datas 空");
+                SubmitLog.log("cilizhai high_res datas empty");
                 return null;
             }
             JSONObject d = ds.optJSONObject(0);
