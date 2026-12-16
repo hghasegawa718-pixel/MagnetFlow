@@ -11,7 +11,7 @@ import java.net.URL;
 /** App 内网络自检：各线路域名在当前网络（含 VPN）下是否可达。 */
 public final class NetSelfCheck {
     private static final String[][] SITES = {
-            {"pikpak", "https://user.mypikpak.com/"},
+            {"pikpak", "https://mypikpak.com/"},
             {"torbox", "https://api.torbox.app/"},
             {"seedr", "https://www.seedr.cc/"},
             {"mail.tm（注册收信）", "https://api.mail.tm/"}
