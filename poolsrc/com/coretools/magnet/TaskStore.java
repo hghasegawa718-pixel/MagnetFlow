@@ -100,6 +100,8 @@ public final class TaskStore {
         }
         long size = f.length();
         String name = f.getName();
+        // 防 651B 假完成：WsResume 的 .wsstate 内容（total\nstart,end,pos…）被改名成 hash 名混进产物
+        if (size <= 8192 && looksLikeWsState(f)) { Log.i(TAG, "skip wsstate-like " + name); return; }
         // 占位名（dl-xxx / 纯 hash / uuid）才需要查映射；真实文件名直接用，
         // 别再被 LiveTask.name（上个任务残留）覆盖成种子名。
         boolean placeholder = name.startsWith("dl-")
@@ -434,5 +436,25 @@ public final class TaskStore {
             br.close();
         } catch (Throwable t) { Log.w(TAG, "read " + t); }
         return rows;
+    }
+
+    /** 内容是不是 WsResume 的 .wsstate：首行纯数字(total)，后续行是 a,b,c 三段数字。 */
+    private static boolean looksLikeWsState(java.io.File f) {
+        try {
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            String l1 = br.readLine();
+            if (l1 == null || !l1.trim().matches("\\d+")) { br.close(); return false; }
+            int ok = 0;
+            String ln;
+            while ((ln = br.readLine()) != null && ok < 5) {
+                ln = ln.trim();
+                if (ln.length() == 0) continue;
+                if (!ln.matches("\\d+,\\d+,\\d+")) { br.close(); return false; }
+                ok++;
+            }
+            br.close();
+            return ok > 0;
+        } catch (Throwable t) { return false; }
     }
 }
