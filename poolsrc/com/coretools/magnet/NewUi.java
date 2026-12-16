@@ -217,7 +217,9 @@ public final class NewUi {
             String[] icons = {"⇩", "▤", "⇄", "◉"};
             String[] labels = {"传输", "账号", "线路", "我的"};
             final List<LinearLayout> tabs = new ArrayList<LinearLayout>();
-            bottom.addView(tab(act, icons[0], labels[0], tabs, 0, names, pages, title[0]));
+            for (int i = 0; i < 2; i++) {
+                bottom.addView(tab(act, icons[i], labels[i], tabs, i, names, pages, title[0]));
+            }
             // 中间 FAB
             FrameLayout fabBox = new FrameLayout(act);
             IconView fab = new IconView(act, 4, 0xFFFFFFFF);
@@ -231,7 +233,9 @@ public final class NewUi {
             fp.gravity = Gravity.CENTER;
             fabBox.addView(fab, fp);
             bottom.addView(fabBox, new LinearLayout.LayoutParams(0, dp(act, 62), 1f));
-            bottom.addView(tab(act, icons[3], labels[3], tabs, 3, names, pages, title[0]));
+            for (int i = 2; i < 4; i++) {
+                bottom.addView(tab(act, icons[i], labels[i], tabs, i, names, pages, title[0]));
+            }
             root.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             menu.setOnClickListener(new View.OnClickListener() {
@@ -2058,21 +2062,6 @@ public final class NewUi {
             panel.addView(row);
         }
 
-        panel.addView(spacer(act, 14));
-        panel.addView(label(act, "号池", 12, INK2, Typeface.BOLD));
-        LinearLayout maint = drawerRow(act, "立即体检 + 补号", "");
-        maint.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                if (PoolMaint.isRunning()) { toast(act, "正在巡检，请稍候"); return; }
-                new Thread(new Runnable() {
-                    public void run() { PoolMaint.runAll(act.getApplicationContext(), true); }
-                }, "drawer-maint").start();
-                toast(act, "已开始后台巡检补号");
-            }
-        });
-        panel.addView(maint);
-
         panel.addView(spacer(act, 10));
         panel.addView(label(act, "下载", 12, INK2, Typeface.BOLD));
         LinearLayout clearTasks = drawerRow(act, "清空下载记录", "");
@@ -2093,148 +2082,6 @@ public final class NewUi {
             }
         });
         panel.addView(clearTasks);
-
-        panel.addView(spacer(act, 10));
-        panel.addView(label(act, "诊断", 12, INK2, Typeface.BOLD));
-        LinearLayout feat = drawerRow(act, "功能清单", "");
-        feat.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                String pools = "  当前：" + poolStatus(act).toString();
-                new AlertDialog.Builder(act).setTitle("功能清单")
-                        .setMessage(featureList() + pools)
-                        .setPositiveButton("好", null).show();
-            }
-        });
-        panel.addView(feat);
-
-        LinearLayout selfCheck = drawerRow(act, "系统自检", "");
-        selfCheck.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                new AlertDialog.Builder(act).setTitle("系统自检")
-                        .setMessage(HealthCheck.run(act))
-                        .setPositiveButton("好", null).show();
-            }
-        });
-        panel.addView(selfCheck);
-
-        LinearLayout diag = drawerRow(act, "一键诊断（复制给开发者）", "");
-        diag.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                final String txt = Tools.diagnose(act.getApplicationContext());
-                try {
-                    android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                            act.getSystemService(Context.CLIPBOARD_SERVICE);
-                    cm.setPrimaryClip(android.content.ClipData.newPlainText("CoreTools", txt));
-                } catch (Throwable ignore) { }
-                new AlertDialog.Builder(act)
-                        .setTitle("诊断信息（已复制到剪贴板）")
-                        .setMessage(txt)
-                        .setPositiveButton("好", null)
-                        .show();
-            }
-        });
-        panel.addView(diag);
-
-        LinearLayout report = drawerRow(act, "体检报告（最近 3 轮）", "");
-        report.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                new AlertDialog.Builder(act)
-                        .setTitle("体检报告")
-                        .setMessage(HealthReport.summary(act, 3))
-                        .setPositiveButton("好", null)
-                        .setNeutralButton("清空历史", new android.content.DialogInterface.OnClickListener() {
-                            public void onClick(android.content.DialogInterface d, int w) {
-                                HealthReport.clear(act);
-                                toast(act, "体检历史已清空");
-                            }
-                        })
-                        .show();
-            }
-        });
-        panel.addView(report);
-
-        panel.addView(spacer(act, 10));
-        panel.addView(label(act, "账号维护", 12, INK2, Typeface.BOLD));
-        LinearLayout clearDeny = drawerRow(act, "清空全部黑名单", "");
-        clearDeny.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                new AlertDialog.Builder(act)
-                        .setTitle("清空全部黑名单？")
-                        .setMessage("所有线路的黑名单都会被清空，下一轮体检会重新尝试这些号（坏号会被再次拉黑）")
-                        .setPositiveButton("清空", new android.content.DialogInterface.OnClickListener() {
-                            public void onClick(android.content.DialogInterface d, int w) {
-                                java.io.File dir = new java.io.File(act.getFilesDir(), "accounts");
-                                java.io.File[] fs = dir.listFiles();
-                                int n = 0;
-                                if (fs != null) for (java.io.File f : fs) {
-                                    if (f.getName().startsWith("denylist_") && f.delete()) n++;
-                                }
-                                toast(act, "已清空 " + n + " 个黑名单文件");
-                            }
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
-            }
-        });
-        panel.addView(clearDeny);
-
-        LinearLayout backup = drawerRow(act, "备份账号池", "");
-        backup.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                final String[] res = new String[1];
-                new Thread(new Runnable() {
-                    public void run() {
-                        res[0] = Backup.export(act.getApplicationContext());
-                        act.runOnUiThread(new Runnable() {
-                            public void run() {
-                                new AlertDialog.Builder(act).setTitle("账号池备份").setMessage(res[0])
-                                        .setPositiveButton("好", null).show();
-                            }
-                        });
-                    }
-                }, "backup").start();
-                toast(act, "正在导出…");
-            }
-        });
-        panel.addView(backup);
-
-        LinearLayout restore = drawerRow(act, "从备份恢复", "");
-        restore.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                new Thread(new Runnable() {
-                    public void run() {
-                        final String r = Backup.restoreLatest(act.getApplicationContext());
-                        act.runOnUiThread(new Runnable() {
-                            public void run() {
-                                new AlertDialog.Builder(act).setTitle("恢复账号池").setMessage(r)
-                                        .setPositiveButton("好", null).show();
-                            }
-                        });
-                    }
-                }, "restore").start();
-                toast(act, "正在恢复…");
-            }
-        });
-        panel.addView(restore);
-
-        LinearLayout clean = drawerRow(act, "云端清理（真删除）", "");
-        clean.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                new Thread(new Runnable() {
-                    public void run() { CloudCleanup.run(act.getApplicationContext()); }
-                }, "drawer-clean").start();
-                toast(act, "开始清理云端文件并清空回收站");
-            }
-        });
-        panel.addView(clean);
 
         panel.addView(spacer(act, 14));
         panel.addView(label(act, "关于", 12, INK2, Typeface.BOLD));
