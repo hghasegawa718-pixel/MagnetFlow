@@ -1406,6 +1406,23 @@ public final class CilizhaiV1 {
         // HEAD 实测 Content-Length = 2,079,213,852（原片完整大小），Accept-Ranges: bytes。
         // 而 get_play_link_zhangfei_download 给的是 offline.qiankun6.com 的转码版
         // （144,017,334，无 moov，ffprobe 读不出）。
+        // 抓包（2026-12-13，磁力宅 5.5.19 解密）：官方点“下载”真正的调用是
+        // cloud/get_play_link_zhangfei_download (app_api, action=download, fid) →
+        // video_url=原片(changxian 域名, 2,079,213,852)，low_url=低清
+        try {
+            JSONObject z = callPlat(token, "app", "cloud/get_play_link_zhangfei_download",
+                    new String[]{"action", "download", "fid", String.valueOf(fid)});
+            if (z != null && "SUCCESS".equals(z.optString("code", ""))) {
+                String vu = z.optString("video_url", "");
+                if (vu.length() > 20) {
+                    SubmitLog.log("cilizhai zhangfei_download video_url len=" + vu.length()
+                            + " low=" + z.optString("low_url", "").length());
+                    return vu.replace("\\/", "/");
+                }
+            } else if (z != null) {
+                SubmitLog.log("cilizhai zhangfei_download code=" + z.optString("code", ""));
+            }
+        } catch (Throwable ignore) { }
         String u = highResUri(token, fid);
         if (u != null) {
             Log.i(TAG, "[cilizhai-v1] high_res 命中 len=" + u.length());
