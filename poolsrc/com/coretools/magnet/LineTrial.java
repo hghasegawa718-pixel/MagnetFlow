@@ -767,6 +767,16 @@ final class LineTrial {
                             m2.setAccessible(true);
                             url = (String) m2.invoke(null, tok, fid);
                         }
+                        if (url != null && url.length() > 10) {
+                            try {
+                                java.lang.reflect.Method mp = Class.forName(
+                                        "com.coretools.magnet.CilizhaiV1").getDeclaredMethod(
+                                        "probeLength", String.class, java.net.Proxy.class);
+                                mp.setAccessible(true);
+                                long len = ((Long) mp.invoke(null, url, null)).longValue();
+                                SubmitLog.log("clz pick probeLen=" + len + " urlLen=" + url.length());
+                            } catch (Throwable t0) { SubmitLog.log("clz pick probeLen ex " + t0); }
+                        }
                         long bps = url != null && url.length() > 10 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
                             sLastBps.put("cilizhai", bps);

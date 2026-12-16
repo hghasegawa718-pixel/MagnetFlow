@@ -153,6 +153,77 @@ public final class CilizhaiV1 {
                 return false;
             }
 
+            // 诊断：种子内最大子文件 fid 再调一次 high_res，看是否原片大小
+            try {
+                String dn = null;
+                JSONObject t0 = call(token, "cloud/get_files_h5",
+                        new String[]{"offset", "0", "limit", "200", "path", "/"});
+                if (t0 != null) {
+                    JSONArray tf = t0.optJSONArray("files");
+                    SubmitLog.log("cilizhai diag top n=" + (tf == null ? -1 : tf.length()));
+                    if (t0 != null) { String tj = t0.toString(); SubmitLog.log("cilizhai diag topjson=" + tj.substring(0, Math.min(400, tj.length()))); }
+                    if (tf != null) for (int i = 0; i < tf.length() && i < 8; i++) {
+                        JSONObject f0 = tf.optJSONObject(i);
+                        if (f0 != null) SubmitLog.log("cilizhai diag top[" + i + "] filename="
+                                + f0.optString("filename", "") + " btih=" + f0.optString("btih", "")
+                                + " fid=" + f0.optLong("fid", 0) + " filesize=" + f0.optLong("filesize", 0));
+                    }
+                    if (tf != null) for (int i = 0; i < tf.length(); i++) {
+                        JSONObject f = tf.optJSONObject(i);
+                        if (f != null && btih.equalsIgnoreCase(f.optString("btih", ""))) {
+                            dn = f.optString("filename", f.optString("name", ""));
+                            break;
+                        }
+                    }
+                }
+                SubmitLog.log("cilizhai diag dn=" + dn);
+                JSONArray fs = null;
+                if (dn != null && dn.length() > 0) {
+                    JSONObject r = call(token, "cloud/get_files_h5",
+                            new String[]{"offset", "0", "limit", "200", "path", "/" + dn});
+                    fs = r == null ? null : r.optJSONArray("files");
+                    if (fs == null || fs.length() == 0) {
+                        JSONObject r2 = call(token, "cloud/get_files_h5",
+                                new String[]{"offset", "0", "limit", "200", "path", "/" + dn + "/"});
+                        fs = r2 == null ? null : r2.optJSONArray("files");
+                    }
+                }
+                if (fs == null || fs.length() == 0) {
+                    // 顶层 name 为空 → 试按 fid/parent_id 列子文件
+                    String[][] tries = {{"parent_id", String.valueOf(fid)}, {"fid", String.valueOf(fid)}};
+                    for (String[] kv : tries) {
+                        try {
+                            JSONObject rr = call(token, "cloud/get_files_h5",
+                                    new String[]{"offset", "0", "limit", "200", kv[0], kv[1]});
+                            JSONArray ff = rr == null ? null : rr.optJSONArray("files");
+                            SubmitLog.log("cilizhai diag list " + kv[0] + "=" + kv[1]
+                                    + " -> n=" + (ff == null ? -1 : ff.length())
+                                    + " resp=" + (rr == null ? "null"
+                                        : rr.toString().substring(0, Math.min(120, rr.toString().length()))));
+                            if (ff != null && ff.length() > 0) { fs = ff; break; }
+                        } catch (Throwable ignore) { }
+                    }
+                }
+                SubmitLog.log("cilizhai diag fs=" + (fs == null ? -1 : fs.length()));
+                if (fs != null) {
+                    long bestFid = 0, bestSize = 0; String bestName = "";
+                    for (int i = 0; i < fs.length(); i++) {
+                        JSONObject f = fs.optJSONObject(i);
+                        if (f == null) continue;
+                        SubmitLog.log("cilizhai sub " + f.optString("filename", f.optString("name", "")) + " size="
+                                + f.optLong("filesize", f.optLong("size", 0)) + " fid=" + f.optLong("fid", 0));
+                        long sz = f.optLong("filesize", f.optLong("size", 0));
+                        if (sz > bestSize) { bestSize = sz; bestName = f.optString("filename", f.optString("name", "")); bestFid = f.optLong("fid", 0); }
+                    }
+                    if (bestFid > 0 && bestFid != fid) {
+                        String u9 = highResOnce(token, bestFid);
+                        long pl = u9 == null ? -1 : probeLength(u9, proxyOf(engine));
+                        SubmitLog.log("cilizhai child high_res fid=" + bestFid + " name=" + bestName
+                                + " size=" + bestSize + " len=" + pl);
+                    }
+                }
+            } catch (Throwable ignore) { }
+
             // 4x. 选文件路径：勾选了部分文件时，列种子内文件逐个下载
             int[] picks = Settings.selectedFiles();
             boolean singlePick = picks != null && picks.length == 1 && picks[0] == 1;
@@ -191,10 +262,24 @@ public final class CilizhaiV1 {
             // 后两块必然 416 REQUESTED RANGE NOT SATISFIABLE，整单失败。
             // 下载前必须用直链自己的长度。
             long real = probeLength(url, proxyOf(engine));
+            // 抓包（2026-12-13）：官方下载走 cilizhai-changxian-b.qiankun6.com，
+            // 同一 path 给 2,079,213,852（原片）；而我们拿到的是 a1-b01 的 30MB。
+            // 逐 host 探 Content-Range，取最大的（原片）。
+            try {
+                String bestU = url; long bestL = real;
+                for (String hh : HOST_POOL) {
+                    String hu = withHost(url, hh);
+                    long hl = probeLength(hu, proxyOf(engine));
+                    SubmitLog.log("cilizhai hostprobe " + hh + " len=" + hl);
+                    if (hl > bestL) { bestL = hl; bestU = hu; }
+                }
+                if (bestL > real) { url = bestU; real = bestL; }
+            } catch (Throwable ignore) { }
             if (real > 0 && size > 0 && real < size * 9 / 10) {
-                // 拿到的是转码预览流（实测 30MB vs 原片 276MB）→ 不下载、判本线失败
-                SubmitLog.log("cilizhai preview stream rejected real=" + real + " seed=" + size);
-                Log.w(TAG, "[cilizhai-v1] 预览流拒收 real=" + real + " seed=" + size);
+                // 种子真实大小以多线路/元数据为准（BBB 实测原片 276,134,947，torbox 真下完）
+                // 磁力宅 high_res 只给 30,253,906（1/9）→ 不是原片，判本线失败换线
+                SubmitLog.log("cilizhai reject: link=" + real + " != seed=" + size);
+                Log.w(TAG, "[cilizhai-v1] 直链大小不符 种子=" + size + " 直链=" + real);
                 return false;
             }
             if (real > 0) {
@@ -369,15 +454,15 @@ public final class CilizhaiV1 {
             }
             com.coretools.magnet.LiveTask.setName(chosen.size() + " \u4e2a\u6587\u4ef6");
             long totalAll = 0;
-            for (JSONObject f : chosen) totalAll += f.optLong("size", 0);
+            for (JSONObject f : chosen) totalAll += f.optLong("filesize", f.optLong("size", 0));
             final long totalAllF = totalAll;
             listener.onStart("cilizhai", chosen.size() > 1 ? dir : target, totalAllF);
             long doneAll = 0;
             for (int i = 0; i < chosen.size(); i++) {
                 JSONObject f = chosen.get(i);
                 long subFid = f.optLong("fid", 0);
-                String fname = f.optString("name", "file_" + i);
-                long fsz = f.optLong("size", 0);
+                String fname = f.optString("filename", f.optString("name", "file_" + i));
+                long fsz = f.optLong("filesize", f.optLong("size", 0));
                 Log.i(TAG, "[cilizhai-v1] 多文件 " + (i + 1) + "/" + chosen.size()
                         + " " + fname + " fid=" + subFid);
                 String url = null;
@@ -393,7 +478,8 @@ public final class CilizhaiV1 {
                 if (url.indexOf("qiankun6.com") > 0) { xor1 = true; bigBlock = true; }
                 long real = probeLength(url, proxyOf(engine));
                 if (real > 0 && fsz > 0 && real < fsz * 9 / 10) {
-                    listener.onError("[cilizhai-v1] 预览流拒收 " + fname + " real=" + real + " seed=" + fsz);
+                    SubmitLog.log("cilizhai reject (picked): link=" + real + " != seed=" + fsz);
+                    listener.onError("[cilizhai-v1] 直链大小不符 种子=" + fsz + " 直链=" + real);
                     return 1;
                 }
                 if (real > 0) fsz = real;
@@ -1278,6 +1364,9 @@ public final class CilizhaiV1 {
             c.setRequestProperty("Range", "bytes=0-0");
             int code = c.getResponseCode();
             String cr = c.getHeaderField("Content-Range");
+            String cl2 = c.getHeaderField("Content-Length");
+            SubmitLog.log("cilizhai probeLength code=" + code + " CR=" + cr + " CL=" + cl2
+                    + " url=" + (url.length() > 90 ? url.substring(0, 90) : url));
             c.disconnect();
             if (cr != null) {
                 int slash = cr.lastIndexOf('/');
@@ -1446,8 +1535,9 @@ public final class CilizhaiV1 {
 
     private static String highResOnce(String token, long fid) {
         try {
+            // 抓包（2026-12-13，磁力宅 5.5.19）：单文件调用 fids 是 "1007509626"（无尾逗号），并带 route=0
             JSONObject r = callPlat(token, "app", "cloud/get_down_files_high_res",
-                    new String[]{"fids", fid + ","});
+                    new String[]{"fids", String.valueOf(fid), "route", "0"});
             if (r == null) return null;
             String code = r.optString("code", "");
             if (!"SUCCESS".equals(code)) {
@@ -1466,6 +1556,10 @@ public final class CilizhaiV1 {
             String u = d.optString("uri", "");
             if (u.length() < 20) return null;
             long fs = d.optLong("filesize", 0);
+            try { String dj = d.toString(); SubmitLog.log("cilizhai high_res d0=" + dj.substring(0, Math.min(300, dj.length()))); } catch (Throwable ignore) { }
+            SubmitLog.log("cilizhai high_res datas n=" + ds.length() + " filesize=" + fs
+                    + " name=" + d.optString("name", "") + " fid=" + d.optLong("fid", 0)
+                    + " host=" + hostOf(u));
             Log.i(TAG, "[cilizhai-v1] high_res filesize=" + fs
                     + " host=" + hostOf(u));
             return u.replace("\\/", "/");
