@@ -242,7 +242,7 @@ public final class NewUi {
                 public void onClick(View v) { openDrawer(act); }
             });
             more.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { askProxy(act); }
+                public void onClick(View v) { openSettings(act); }
             });
 
             // 全屏遮罩容器：选路雷达平时隐藏，提交任务时从中央弹出
@@ -2062,27 +2062,6 @@ public final class NewUi {
             panel.addView(row);
         }
 
-        panel.addView(spacer(act, 10));
-        panel.addView(label(act, "下载", 12, INK2, Typeface.BOLD));
-        LinearLayout clearTasks = drawerRow(act, "清空下载记录", "");
-        clearTasks.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                decor.removeView(overlay);
-                new AlertDialog.Builder(act)
-                        .setTitle("清空下载记录？")
-                        .setMessage("只清列表，已下载的文件不会被删除")
-                        .setPositiveButton("清空", new android.content.DialogInterface.OnClickListener() {
-                            public void onClick(android.content.DialogInterface d, int w) {
-                                TaskStore.clear(act);
-                                toast(act, "已清空记录");
-                            }
-                        })
-                        .setNegativeButton("取消", null)
-                        .show();
-            }
-        });
-        panel.addView(clearTasks);
-
         panel.addView(spacer(act, 14));
         panel.addView(label(act, "关于", 12, INK2, Typeface.BOLD));
         panel.addView(label(act, "版本 " + verName(act), 11, INK2, Typeface.NORMAL));
@@ -2539,50 +2518,53 @@ public final class NewUi {
         ScrollView sc = new ScrollView(act);
         LinearLayout col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(act, 18), dp(act, 12), dp(act, 18), dp(act, 8));
+        col.setPadding(dp(act, 18), dp(act, 16), dp(act, 18), dp(act, 12));
         sc.addView(col);
 
-        final android.widget.CheckBox notify = new android.widget.CheckBox(act);
-        notify.setText("下载完成通知");
-        notify.setTextColor(0xFF16233F);
-        notify.setChecked(Settings.notifyDone(c));
+        col.addView(label(act, "设置", 20, INK, Typeface.BOLD));
+        col.addView(spacer(act, 12));
+
+        col.addView(label(act, "通知与清理", 12, INK2, Typeface.BOLD));
+        col.addView(spacer(act, 6));
+
+        final android.widget.CheckBox notify = settingSwitch(act, "下载完成通知", Settings.notifyDone(c));
         notify.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean v) { Settings.setNotifyDone(c, v); }
         });
-        col.addView(notify);
+        col.addView(settingCard(act, notify));
+        col.addView(spacer(act, 8));
 
-        final android.widget.CheckBox clean = new android.widget.CheckBox(act);
-        clean.setText("每轮维护后自动清理云端（真删 + 清回收站）");
-        clean.setTextColor(0xFF16233F);
-        clean.setChecked(Settings.autoClean(c));
+        final android.widget.CheckBox clean = settingSwitch(act,
+                "每轮维护后自动清理云端（真删 + 清回收站）", Settings.autoClean(c));
         clean.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean v) { Settings.setAutoClean(c, v); }
         });
-        col.addView(clean);
+        col.addView(settingCard(act, clean));
+        col.addView(spacer(act, 14));
 
-        final android.widget.CheckBox wifiOnly = new android.widget.CheckBox(act);
-        wifiOnly.setText("仅 Wi-Fi 下载（移动网络不开始下载）");
-        wifiOnly.setTextColor(0xFF16233F);
-        wifiOnly.setChecked(Settings.onlyWifi(c));
+        col.addView(label(act, "下载", 12, INK2, Typeface.BOLD));
+        col.addView(spacer(act, 6));
+
+        final android.widget.CheckBox wifiOnly = settingSwitch(act,
+                "仅 Wi-Fi 下载（移动网络不开始下载）", Settings.onlyWifi(c));
         wifiOnly.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean v) { Settings.setOnlyWifi(c, v); }
         });
-        col.addView(wifiOnly);
+        col.addView(settingCard(act, wifiOnly));
+        col.addView(spacer(act, 14));
 
-        final android.widget.CheckBox refill = new android.widget.CheckBox(act);
-        refill.setText("自动补号（关掉只体检，不注册新号）");
-        refill.setTextColor(0xFF16233F);
-        refill.setChecked(Settings.autoRefill(c));
+        col.addView(label(act, "账号", 12, INK2, Typeface.BOLD));
+        col.addView(spacer(act, 6));
+
+        final android.widget.CheckBox refill = settingSwitch(act,
+                "自动补号（关掉只体检，不注册新号）", Settings.autoRefill(c));
         refill.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean v) { Settings.setAutoRefill(c, v); }
         });
-        col.addView(refill);
+        col.addView(settingCard(act, refill));
+        col.addView(spacer(act, 8));
 
-        final TextView interval = label(act, "后台巡检间隔：" + Settings.intervalMin(c) + " 分钟", 14, 0xFF16233F, Typeface.NORMAL);
-        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ip.topMargin = dp(act, 14);
-        col.addView(interval, ip);
+        final TextView interval = settingLine(act, "后台巡检间隔：" + Settings.intervalMin(c) + " 分钟");
         interval.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 int cur = Settings.intervalMin(c);
@@ -2593,13 +2575,10 @@ public final class NewUi {
                 toast(act, "已改为 " + next + " 分钟，重新排闹钟");
             }
         });
+        col.addView(settingCard(act, interval));
+        col.addView(spacer(act, 8));
 
-        final TextView pkTarget = label(act, "pikpak 目标账号数：" + Settings.pikpakTarget(c) + " 个",
-                14, 0xFF16233F, Typeface.NORMAL);
-        LinearLayout.LayoutParams ptp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ptp.topMargin = dp(act, 14);
-        col.addView(pkTarget, ptp);
+        final TextView pkTarget = settingLine(act, "pikpak 目标账号数：" + Settings.pikpakTarget(c) + " 个");
         pkTarget.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 int cur = Settings.pikpakTarget(c);
@@ -2609,12 +2588,14 @@ public final class NewUi {
                 toast(act, "已改为 " + next + " 个（风控严时调小些更稳）");
             }
         });
+        col.addView(settingCard(act, pkTarget));
+        col.addView(spacer(act, 16));
 
-        TextView testBtn = label(act, "代理连通性测试", 14, 0xFF1D4ED8, Typeface.BOLD);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tp.topMargin = dp(act, 18);
-        col.addView(testBtn, tp);
+        col.addView(label(act, "工具", 12, INK2, Typeface.BOLD));
+        col.addView(spacer(act, 6));
+
+        TextView testBtn = settingLine(act, "代理连通性测试");
+        testBtn.setTextColor(ACCENT);
         testBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 toast(act, "正在测试…");
@@ -2631,12 +2612,11 @@ public final class NewUi {
                 }, "proxy-test").start();
             }
         });
+        col.addView(settingCard(act, testBtn));
+        col.addView(spacer(act, 8));
 
-        TextView logBtn = label(act, "导出诊断日志", 14, 0xFF1D4ED8, Typeface.BOLD);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(act, 14);
-        col.addView(logBtn, lp);
+        TextView logBtn = settingLine(act, "导出诊断日志");
+        logBtn.setTextColor(ACCENT);
         logBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 toast(act, "正在导出…");
@@ -2653,17 +2633,43 @@ public final class NewUi {
                 }, "export-log").start();
             }
         });
+        col.addView(settingCard(act, logBtn));
 
         col.addView(spacer(act, 16));
         String proxyNow = act.getSharedPreferences("cfg", Context.MODE_PRIVATE).getString("proxy", "");
         col.addView(label(act, "BT 代理：" + (proxyNow.length() == 0 ? "未配置（本地 BT 与磁力预览需要 SOCKS5）"
                         : proxyNow + "（按 SOCKS5 使用）"),
-                11, 0xFF6B7280, Typeface.NORMAL));
+                11, INK2, Typeface.NORMAL));
         col.addView(label(act, "说明：同时任务数、保存目录由下载引擎固定（3 / App 私有 download 目录），界面上不可改。",
-                11, 0xFF6B7280, Typeface.NORMAL));
+                11, INK2, Typeface.NORMAL));
 
         new AlertDialog.Builder(act).setTitle("设置").setView(sc)
                 .setPositiveButton("关闭", null).show();
+    }
+
+    private static android.widget.CheckBox settingSwitch(Activity act, String text, boolean on) {
+        android.widget.CheckBox b = new android.widget.CheckBox(act);
+        b.setText(text);
+        b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTextColor(INK);
+        b.setChecked(on);
+        b.setPadding(dp(act, 4), dp(act, 10), dp(act, 4), dp(act, 10));
+        return b;
+    }
+
+    private static View settingCard(Activity act, View child) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(round(CARD, 14, LINE));
+        box.setPadding(dp(act, 10), dp(act, 2), dp(act, 10), dp(act, 2));
+        box.addView(child);
+        return box;
+    }
+
+    private static TextView settingLine(Activity act, String text) {
+        TextView tv = label(act, text, 14, INK, Typeface.NORMAL);
+        tv.setPadding(dp(act, 4), dp(act, 12), dp(act, 4), dp(act, 12));
+        return tv;
     }
 
     // ======================= 底部 tab =======================
@@ -2675,7 +2681,8 @@ public final class NewUi {
         v.setOrientation(LinearLayout.VERTICAL);
         v.setGravity(Gravity.CENTER);
         v.setPadding(0, dp(act, 5), 0, dp(act, 3));
-        IconView ic = new IconView(act, idx == 3 ? 3 : idx, idx == 0 ? ACCENT : INK2);
+        int icKind = idx == 3 ? 1 : (idx == 1 ? 13 : idx);
+        IconView ic = new IconView(act, icKind, idx == 0 ? ACCENT : INK2);
         v.addView(ic, new LinearLayout.LayoutParams(dp(act, 23), dp(act, 23)));
         TextView tx = label(act, text, 10, idx == 0 ? ACCENT : INK2, idx == 0 ? Typeface.BOLD : Typeface.NORMAL);
         tx.setGravity(Gravity.CENTER);
@@ -2910,6 +2917,13 @@ public final class NewUi {
                 case 8: // 剪贴板（粘贴）
                     c.drawRoundRect(new android.graphics.RectF(6, 4, 18, 21), 2, 2, p);
                     c.drawRoundRect(new android.graphics.RectF(9, 1.5f, 15, 5.5f), 1, 1, p);
+                    break;
+                case 13: // 账号池：数据库圆柱
+                    c.drawOval(new android.graphics.RectF(5, 4, 19, 10), p);
+                    c.drawLine(5, 7, 5, 17, p);
+                    c.drawLine(19, 7, 19, 17, p);
+                    c.drawArc(new android.graphics.RectF(5, 9.5f, 19, 16), 0, 180, false, p);
+                    c.drawArc(new android.graphics.RectF(5, 13.5f, 19, 21), 0, 180, false, p);
                     break;
                 case 9: // 右箭头
                     path(c, 9, 5, 15, 12, 9, 19);
