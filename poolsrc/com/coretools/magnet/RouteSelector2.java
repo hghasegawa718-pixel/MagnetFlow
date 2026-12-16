@@ -155,6 +155,10 @@ public final class RouteSelector2 {
      */
     private static final Comparator<Cand> CMP = new Comparator<Cand>() {
         public int compare(Cand a, Cand b) {
+            // ⓪ 最近 15 分钟真的失败过（0 字节超时/等直链超时）的线排后，别再用历史光环选它
+            boolean af = com.coretools.magnet.RouteStats.recentFail(a.line);
+            boolean bf = com.coretools.magnet.RouteStats.recentFail(b.line);
+            if (af != bf) return af ? 1 : -1;
             // ① 本次实测吞吐（2MB 实拉）：谁快谁赢（规则④）。都 0 才进入下一层。
             if (a.bps != b.bps) return a.bps > b.bps ? -1 : 1;
             // ①a 相同吞吐看首字节延迟（更小更稳）
@@ -362,6 +366,7 @@ public final class RouteSelector2 {
      *         picked（最快线路名，没有候选时 "none"）、elapsed_ms
      */
     public static JSONObject decide(Context ctx, String magnet, long size, List<?> probes) throws Exception {
+        try { com.coretools.magnet.RouteStats.loadRecentFails(ctx); } catch (Throwable ignore) { }
 
         long t0 = System.currentTimeMillis();
         JSONObject out = new JSONObject();
@@ -640,7 +645,11 @@ public final class RouteSelector2 {
 
         // 一个"针对种子验证过"的候选都没有 = 这批线路全靠账号有效撑，死种风险高
         boolean anyVerified = false;
-        for (int i = 0; i < live.size(); i++) if (live.get(i).verified) { anyVerified = true; break; }
+        boolean anySpeed = false;
+        for (int i = 0; i < live.size(); i++) {
+            if (live.get(i).verified) anyVerified = true;
+            if (live.get(i).bps > 0) anySpeed = true;
+        }
         String picked = live.isEmpty() ? "none" : live.get(0).line;
         long elapsed = System.currentTimeMillis() - t0;
         out.put("size", effSize);
@@ -666,8 +675,10 @@ public final class RouteSelector2 {
         } catch (Throwable ignore) { }
         writeHud(ctx, "pick", all, live, dropArr, t0, picked);
         out.put("picked", picked);
-        out.put("no_verified", !anyVerified && !live.isEmpty());
-        out.put("confidence", anyVerified ? "verified" : (live.isEmpty() ? "none" : "unverified"));
+        // confidence 只认「实测到字节」(bps>0)；试提交成功(verified)≠实测速度。
+        // 之前全 bps=0 也写 verified → 误导“选的是实测最快线路”。
+        out.put("no_verified", !anySpeed && !live.isEmpty());
+        out.put("confidence", anySpeed ? "verified" : (live.isEmpty() ? "none" : "unverified"));
         out.put("elapsed_ms", elapsed);
         if (!anyVerified && !live.isEmpty()) {
             Log.w(TAG, "no verified candidate: 全线路只看账号有效，可能死种");
@@ -893,6 +904,7 @@ public final class RouteSelector2 {
     /** 主入口：必须带 Context 和 magnet —— magnet 为空会导致 RANKED 写不进去、csvOf 永远回退全局。 */
     public static Object pick(java.util.List<?> probes, Context ctx, String magnet) {
         try {
+            SubmitLog.log("pick start probes=" + (probes == null ? -1 : probes.size()) + " magnet=" + SubmitLog.shortOf(magnet));
             org.json.JSONObject r = decide(ctx, magnet, 0L, probes);
             // 磁盘不够就别开下（全局门槛，之前只输出没人用）
             if (r.optBoolean("disk_too_low", false)) {
@@ -913,6 +925,14 @@ public final class RouteSelector2 {
             logRow(ctx, r);
             if (!"none".equals(picked)) {
                 for (Object p : probes) if (picked.equals(lineOf(p))) return p;
+            }
+            // 所有线路都不命中 → 按用户要求兜底到纯 BT：返回 probes 里的 bt 探针
+            //（即使 decide 把它按"无 peer"丢了）。
+            for (Object p : probes) {
+                if ("bt".equals(lineOf(p))) {
+                    Log.w(TAG, "no line picked -> fallback to bt");
+                    return p;
+                }
             }
             return null;
         } catch (Throwable t) {

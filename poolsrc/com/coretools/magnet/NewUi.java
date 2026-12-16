@@ -1542,6 +1542,10 @@ public final class NewUi {
     private static void forcePreview(final Activity act, final String magnetRaw) {
         final String m = normalizeMagnet(magnetRaw);
         if (m == null) { toast(act, "先填 magnet 或 infohash"); return; }
+        SubmitLog.log("forcePreview start " + SubmitLog.shortOf(m));
+        // 新任务开始：清掉上一任务残留的 ctl_cancel/ctl_pause（否则 probeAll 全是
+        // LineProbe("skipped")，选路显示"云端不可用"、picked none）
+        try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
         final AlertDialog wait = new AlertDialog.Builder(act)
                 .setTitle("正在抓种子元数据")
                 .setMessage("通过 DHT/peer 获取文件列表，通常 10~60 秒…")
@@ -1551,31 +1555,40 @@ public final class NewUi {
         MagnetPreview.start(act, m, new MagnetPreview.Listener() {
             public void onStage(String st) { }
             public void onFiles(final java.util.List<MagnetPreview.Item> files) {
+                SubmitLog.log("preview onFiles n=" + (files == null ? -1 : files.size()));
                 act.runOnUiThread(new Runnable() { public void run() {
-                    wait.dismiss();
-                    showPreviewList(act, m, files);
+                    try { wait.dismiss(); } catch (Throwable ignore) { }
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    try { showPreviewList(act, m, files); } catch (Throwable ignore) { }
                 }});
             }
             public void onError(final String err) {
+                SubmitLog.log("preview onError " + err);
                 act.runOnUiThread(new Runnable() { public void run() {
-                    wait.dismiss();
-                    new AlertDialog.Builder(act)
-                            .setTitle("抓不到种子文件列表")
-                            .setMessage(err + "\n\n可以重试，或跳过选择直接整包下载。")
-                            .setPositiveButton("重试一次", new android.content.DialogInterface.OnClickListener() {
-                                public void onClick(android.content.DialogInterface d, int w) {
-                                    previewAgain(act, m);
-                                }
-                            })
-                            .setNeutralButton("整包下载", new android.content.DialogInterface.OnClickListener() {
-                                public void onClick(android.content.DialogInterface d, int w) {
-                                    Settings.setSelectedIdx(act, "");
-                                    Settings.setSelectedTotal(act, 0);
-                                    startMagnet(act, m);
-                                }
-                            })
-                            .setNegativeButton("算了", null)
-                            .show();
+                    try { wait.dismiss(); } catch (Throwable ignore) { }
+                    if (act.isFinishing() || act.isDestroyed()) return;
+                    try {
+                        new AlertDialog.Builder(act)
+                                .setTitle("抓不到种子文件列表")
+                                .setMessage(err + "\n\n可以重试，或跳过选择直接整包下载。")
+                                .setPositiveButton("重试一次", new android.content.DialogInterface.OnClickListener() {
+                                    public void onClick(android.content.DialogInterface d, int w) {
+                                        previewAgain(act, m);
+                                    }
+                                })
+                                .setNeutralButton("整包下载", new android.content.DialogInterface.OnClickListener() {
+                                    public void onClick(android.content.DialogInterface d, int w) {
+                                        Settings.setSelectedIdx(act, "");
+                                        Settings.setSelectedTotal(act, 0);
+                                        startMagnet(act, m);
+                                    }
+                                })
+                                .setNegativeButton("算了", null)
+                                .show();
+                    } catch (Throwable t) {
+                        try { android.widget.Toast.makeText(act, "抓不到种子文件列表",
+                                android.widget.Toast.LENGTH_SHORT).show(); } catch (Throwable ignore) { }
+                    }
                 }});
             }
         });
@@ -1956,6 +1969,8 @@ public final class NewUi {
             return;
         }
         LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
+        SubmitLog.log("startMagnet " + SubmitLog.shortOf(magnet));
+        try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
         try {
             if (sHudOverlay != null) sHudOverlay.showAndReset();
             Field f = act.getClass().getDeclaredField("editMagnet");
@@ -1969,7 +1984,9 @@ public final class NewUi {
                 ((Runnable) act.getWindow().getDecorView().getTag()).run();
             }
             toast(act, "开始探测线路…");
+            SubmitLog.log("startMagnet invoked ok");
         } catch (Throwable t) {
+            SubmitLog.log("startMagnet ex " + t);
             toast(act, "启动失败: " + t.getClass().getSimpleName());
         }
     }

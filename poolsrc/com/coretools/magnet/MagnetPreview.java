@@ -31,6 +31,7 @@ public final class MagnetPreview {
     private MagnetPreview() { }
 
     public static void start(final Context ctx, final String magnetOrHash, final Listener l) {
+        SubmitLog.log("MagnetPreview.start " + SubmitLog.shortOf(magnetOrHash));
         new Thread(new Runnable() {
             public void run() {
                 // 路 1：HTTP 缓存站 .torrent（秒级；itorrents 对冷门/死种也有缓存）
@@ -40,6 +41,7 @@ public final class MagnetPreview {
                         java.util.List<Item> fs = TorrentCache.listFiles(hex0, true);
                         if (fs != null && !fs.isEmpty()) {
                             Log.i(TAG, "HTTP 缓存站秒出 " + fs.size() + " 个文件");
+                            SubmitLog.log("preview path1 itorrents hit n=" + fs.size());
                             l.onFiles(fs);
                             return;
                         }
@@ -51,11 +53,13 @@ public final class MagnetPreview {
                             .magnetFiles(ctx, magnetOrHash);
                     if (fs != null && !fs.isEmpty()) {
                         Log.i(TAG, "迅雷云端解析出 " + fs.size() + " 个文件");
+                    SubmitLog.log("preview path2 xunlei hit n=" + fs.size());
                         l.onFiles(fs);
                         return;
                     }
                 } catch (Throwable ignore) { }
                 // 路 3：DHT 兜底（慢，前两路都失败才走）
+                SubmitLog.log("preview path3 dht");
                 dhtRun(ctx, magnetOrHash, l);
             }
         }, "mg-preview").start();

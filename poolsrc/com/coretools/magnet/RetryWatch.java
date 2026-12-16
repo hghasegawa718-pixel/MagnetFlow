@@ -134,6 +134,7 @@ public final class RetryWatch {
                     for (int k = 0; k < lines.length; k++) if (lines[k].equals(running)) { idx = k; break; }
                     long cloudSpent = 0;
                     long lastBytes = dirBytes(ctx);
+                    long stuckSince = System.currentTimeMillis();   // 该线路上次出现字节增长的时刻
                     // 入口即末位时 for 零次迭代 → 至少让末位走一次判定
                     int from = Math.max(1, idx + 1);
                     // 末位也要至少跑一次（否则 for 零次迭代 = 不监控 = "下载中"永远挂着）
@@ -141,6 +142,8 @@ public final class RetryWatch {
                     for (int i = from; i < lines.length; i++) {
                         // 节拍不能超过阈值的 1/2，否则健康下载第一次检查就必判超时
                         long tick = Math.max(10_000L, timeoutOf(running) / 2);
+                        // 检查周期上限 20 秒：否则云端 timeout/2=150 秒，20 秒换线规则要 150 秒后才评估
+                        if (tick > 20_000L) tick = 20_000L;
                         // 用户取消后立刻停手：之前这里完全不看 cancel，
                         // 取消了还会继续换线下回来，界面永远停在「重试中」。
                         if (userCancelled(ctx)) {
@@ -195,7 +198,10 @@ public final class RetryWatch {
                         boolean grew = bytesNow > lastBytes;
                         lastBytes = bytesNow;
                         // 慢但在动就不算死（原来纯秒表会把健康的大文件误判成超时）
-                        boolean timeout = !newFail && !grew && waited >= timeoutOf(running);
+                        if (grew) stuckSince = System.currentTimeMillis();
+                        // 0 字节空等 20 秒就早判死换线（原来云端要等 5 分钟）
+                        boolean starved = (System.currentTimeMillis() - stuckSince) >= 20_000L;
+                        boolean timeout = !newFail && !grew && (waited >= timeoutOf(running) || starved);
                         if (grew) Log.i(TAG, "progress, keep waiting");
                         // 下一条 = 当前线路在候选里的后一位（不是数组下标 i）
                         String next = (idx + 1 < lines.length) ? lines[idx + 1] : "";
@@ -238,6 +244,7 @@ public final class RetryWatch {
                                 }
                                 lineStart = System.currentTimeMillis();   // 新线路重新计时
                                 lastBytes = dirBytes(ctx);
+                                stuckSince = System.currentTimeMillis();
                                 Log.i(TAG, "service switched to " + cur + ", watch synced");
                             }
                             baseline = RetryPlan.lastFailAt;
@@ -255,6 +262,7 @@ public final class RetryWatch {
                         idle = 0;
                         baseline = RetryPlan.lastFailAt;
                         lineStart = System.currentTimeMillis();
+                        stuckSince = System.currentTimeMillis();
                         // 云端阶段累计预算：超了就跳到第一条非云端（直连/BT）
                         if (isCloud(lines[i - 1])) {
                             cloudSpent += waited;
@@ -272,6 +280,7 @@ public final class RetryWatch {
                             idx = idx + 1;
                             i = Math.min(idx + 1, lines.length - 1) - 1;
                             lineStart = System.currentTimeMillis();
+                            stuckSince = System.currentTimeMillis();
                             continue;
                         }
                         RouteStats.record(ctx, running, 0, 0, false);

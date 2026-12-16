@@ -66,18 +66,22 @@ public final class CilizhaiV1 {
         try {
             String realName = null;
             proxyDead = false;
+            SubmitLog.log("cilizhai run enter");
             String token = pickToken(engine);
+            SubmitLog.log("cilizhai token len=" + (token == null ? -1 : token.length()));
             // 打印实际使用的账号指纹，方便确认免费号是否真的在跑
             if (token != null && token.length() >= 8) {
                 Log.i(TAG, "[cilizhai-v1] 使用账号 " + token.substring(0, 8) + "…");
             }
             if (token == null) {
                 Log.w(TAG, "[cilizhai-v1] 号池里没有 token");
+                SubmitLog.log("cilizhai no token -> fail");
                 return false;
             }
             String btih = parseBtih(magnet);
             if (btih == null) {
                 Log.w(TAG, "[cilizhai-v1] 解析 infohash 失败");
+                SubmitLog.log("cilizhai parse btih fail");
                 return false;
             }
 
@@ -86,7 +90,9 @@ public final class CilizhaiV1 {
             // 这里自己兜底，保证每次任务都从干净状态开始。
             try {
                 int pre = purgeOld(token, 5 * 60 * 1000L);
+                SubmitLog.log("cilizhai purgeOld start");
                 if (pre > 0) Log.i(TAG, "[cilizhai-v1] 开跑前清掉 " + pre + " 个旧文件");
+                SubmitLog.log("cilizhai purgeOld done removed=" + pre);
             } catch (Throwable t) {
                 Log.w(TAG, "[cilizhai-v1] 预清理异常 " + t);
             }
@@ -95,13 +101,16 @@ public final class CilizhaiV1 {
             // 1. 预检：拿到文件名和大小（顺带判断是否秒传）
             JSONObject pre = call(token, "cloud/up_magnet_520",
                     new String[]{"btih", btih, "source", ""});
+            SubmitLog.log("cilizhai up_magnet_520 returned " + (pre == null ? "null" : "ok"));
             if (pre == null) {
                 Log.w(TAG, "[cilizhai-v1] up_magnet_520 失败");
+                SubmitLog.log("cilizhai up_magnet_520 null -> fail");
                 return false;
             }
             String name = pre.optString("filename", "");
             long size = pre.optLong("filesize", 0);
             boolean fast = pre.optBoolean("fast_transfer", false);
+            SubmitLog.log("cilizhai pre name=" + name + " size=" + size + " fast=" + fast);
             Log.i(TAG, "[cilizhai-v1] 预检 name=" + name + " size=" + size
                     + " fast=" + fast);
             if (name.length() > 0 && target != null) {
@@ -119,18 +128,22 @@ public final class CilizhaiV1 {
             long fid = 0;
             JSONObject add = call(token, "cloud/add_magnet_5329",
                     new String[]{"btih", btih, "path", "/"});
+            SubmitLog.log("cilizhai add_magnet returned " + (add == null ? "null" : add.optString("code", "")));
             if (add != null && "SUCCESS".equals(add.optString("code", ""))) {
                 fid = add.optLong("fid", 0);
             }
             Log.i(TAG, "[cilizhai-v1] add fid=" + fid);
+            SubmitLog.log("cilizhai add fid=" + fid);
 
             // 3. 入库结果不一定马上给 fid，回列表按 btih 找
             if (fid <= 0) {
                 fid = findFid(token, btih);
                 Log.i(TAG, "[cilizhai-v1] 列表找到 fid=" + fid);
+                SubmitLog.log("cilizhai findFid=" + fid);
             }
             if (fid <= 0) {
                 Log.w(TAG, "[cilizhai-v1] 拿不到 fid");
+                SubmitLog.log("cilizhai no fid -> fail");
                 return false;
             }
 
@@ -150,6 +163,7 @@ public final class CilizhaiV1 {
             String url = tryDownloadAction(token, fid);
             Log.i(TAG, "[cilizhai-v1] download action -> "
                     + (url == null ? "未命中" : ("命中 len=" + url.length())));
+            SubmitLog.log("cilizhai download action url=" + (url == null ? "null" : ("len=" + url.length())));
 
             // high_res 返回的是 cilizhai-a1-*.qiankun6.com，跟 amon 一样：
             //   · body 逐字节 ^1（实测 Range 0-15 = 01 01 01 1d 67 75 78 71…，
@@ -207,6 +221,7 @@ public final class CilizhaiV1 {
                     }
                     String code = pv.optString("code", "");
                     Log.i(TAG, "[cilizhai-v1] play_video code=" + code);
+                    SubmitLog.log("cilizhai play_video code=" + code);
                 }
                 try {
                     Thread.sleep(POLL_MS);
@@ -217,6 +232,7 @@ public final class CilizhaiV1 {
             if (url == null) {
                 if (url2 == null) {
                     Log.w(TAG, "[cilizhai-v1] 等直链超时");
+                    SubmitLog.log("cilizhai wait url timeout");
                     return false;
                 }
                 // download action 没命中，退回 play_video 的结果
@@ -227,6 +243,7 @@ public final class CilizhaiV1 {
             }
             Log.i(TAG, "[cilizhai-v1] 直链就绪 len=" + url.length()
                     + " cookie=" + (cookie == null ? "无" : "有(" + cookie.length() + ")"));
+            SubmitLog.log("cilizhai url ready len=" + url.length() + " cookie=" + (cookie == null ? 0 : cookie.length()));
 
             // play_video 给的是转码后的预览文件（实测约 330MB），
             // 而 up_magnet 报的是原始种子的 1.02GB。按 1.02GB 切 4 块的话
@@ -236,6 +253,7 @@ public final class CilizhaiV1 {
             if (real > 0) {
                 Log.i(TAG, "[cilizhai-v1] 直链实际长度=" + real
                         + "（种子标注 " + size + "）");
+                SubmitLog.log("cilizhai real len=" + real + " (seed " + size + ")");
                 size = real;
             } else {
                 Log.w(TAG, "[cilizhai-v1] 探测直链长度失败，沿用 " + size);
@@ -326,6 +344,7 @@ public final class CilizhaiV1 {
             return done;
         } catch (Throwable t) {
             Log.w(TAG, "[cilizhai-v1] 异常 " + t);
+            SubmitLog.log("cilizhai ex " + t);
             return false;
         }
     }

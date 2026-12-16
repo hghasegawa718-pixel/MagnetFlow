@@ -125,6 +125,7 @@ public final class PickTest {
             it.setAction("com.coretools.magnet.action.START_DOWNLOAD");
             it.putExtra("magnet", magnet);
             it.putExtra("line", line);
+            it.putExtra("force", true);
             // 强制测某条线时必须只传这一条：之前传 fullCsvOf(magnet)，
             // DownloadService 内部又跑了一遍选路，直接把 forceLine 覆盖成
             // torbox/terabox —— 测了半天测的根本不是 pikpak。

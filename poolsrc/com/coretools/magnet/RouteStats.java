@@ -111,10 +111,67 @@ public final class RouteStats {
         } catch (Throwable t) { Log.w(TAG, "save " + t); }
     }
 
+    private static final java.util.Map<String, Long> sRecentFail =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
+    /** 记录某线路这次选路后真的没出字节/超时失败 → 15 分钟内选路降权（写盘，跨进程有效）。 */
+    public static void noteFail(android.content.Context ctx, String line) {
+        try {
+            if (line == null || line.length() == 0) return;
+            long now = System.currentTimeMillis();
+            sRecentFail.put(line, now);
+            if (ctx != null) {
+                java.io.File f = new java.io.File(ctx.getFilesDir(), "routefail.jsonl");
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(f, true);
+                fo.write((line + "\t" + now + "\n").getBytes("UTF-8"));
+                fo.flush();
+                fo.close();
+            }
+        } catch (Throwable ignore) { }
+    }
+
+    /** 从 routefail.jsonl 恢复 15 分钟内的失败记录（跨进程）。 */
+    public static void loadRecentFails(android.content.Context ctx) {
+        try {
+            if (ctx == null) return;
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "routefail.jsonl");
+            if (!f.exists()) return;
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            long now = System.currentTimeMillis();
+            StringBuilder keep = new StringBuilder();
+            String ln;
+            while ((ln = br.readLine()) != null) {
+                int t = ln.indexOf('\t');
+                if (t <= 0) continue;
+                try {
+                    long ts = Long.parseLong(ln.substring(t + 1).trim());
+                    if (now - ts < 15 * 60_000L) {
+                        sRecentFail.put(ln.substring(0, t), ts);
+                        keep.append(ln).append('\n');
+                    }
+                } catch (Throwable ignore) { }
+            }
+            br.close();
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(f, false);
+            fo.write(keep.toString().getBytes("UTF-8"));
+            fo.flush();
+            fo.close();
+        } catch (Throwable ignore) { }
+    }
+
+    public static boolean recentFail(String line) {
+        try {
+            Long t = sRecentFail.get(line);
+            return t != null && System.currentTimeMillis() - t < 15 * 60_000L;
+        } catch (Throwable e) { return false; }
+    }
+
     /** 记一次真实下载结果。ok=false 时 bytes/ms 可传 0。 */
     public static synchronized void record(Context ctx, String line, long bytes, long ms, boolean ok) {
         if (ctx == null || line == null || line.length() == 0) return;
         try {
+            if (!ok) noteFail(ctx, line);
             JSONObject all = load(ctx);
             JSONObject one = all.optJSONObject(line);
             if (one == null) one = new JSONObject();

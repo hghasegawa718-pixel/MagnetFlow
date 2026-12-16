@@ -327,6 +327,7 @@ public final class LiveTask {
     }
 
     public static void start(String n) {
+        SubmitLog.log("LiveTask.start " + SubmitLog.shortOf(n));
         android.util.Log.i("LiveTask", "start(" + n + ") called from " + Thread.currentThread().getName());
         // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务
         finish();
