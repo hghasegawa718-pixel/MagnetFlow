@@ -745,6 +745,34 @@ public final class NewUi {
                         }
                     });
                     bar.addView(delBtn);
+                    TextView recBtn = label(act, "  仅删记录(" + sPicked.size() + ")  ", 13, ACCENT, Typeface.BOLD);
+                    recBtn.setOnClickListener(new View.OnClickListener() {
+                        public void onClick(View v) {
+                            if (sPicked.isEmpty()) { toast(act, "先勾选要删的条目"); return; }
+                            new AlertDialog.Builder(act)
+                                    .setTitle("仅删除 " + sPicked.size() + " 条记录？")
+                                    .setMessage("只删列表记录，不删除已下载的文件（记录不可恢复）")
+                                    .setPositiveButton("仅删记录", new android.content.DialogInterface.OnClickListener() {
+                                        public void onClick(android.content.DialogInterface d, int w) {
+                                            java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
+                                            int n = 0;
+                                            for (org.json.JSONObject c : cur) {
+                                                long t = c.optLong("ts", 0);
+                                                if (!sPicked.contains(t)) continue;
+                                                TaskStore.remove(act, t, c.optString("name", ""));
+                                                n++;
+                                            }
+                                            sPicked.clear();
+                                            sMulti = false;
+                                            if (sRefresh != null) sRefresh.run();
+                                            toast(act, "已删记录 " + n + " 条（文件保留）");
+                                        }
+                                    })
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                        }
+                    });
+                    bar.addView(recBtn);
                     TextView exitBtn = label(act, "  退出多选", 13, INK2, Typeface.NORMAL);
                     exitBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
