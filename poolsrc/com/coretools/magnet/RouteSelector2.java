@@ -668,7 +668,15 @@ public final class RouteSelector2 {
             if (live.get(i).verified) anyVerified = true;
             if (live.get(i).bps > 0) anySpeed = true;
         }
-        String picked = live.isEmpty() ? "none" : live.get(0).line;
+        // 「不确定」的 p2sp（!hit，无直链）只保留在 kept 里展示，不能真的被选中：
+        // 它没有可用 URL，选中后会把 261B 的错误页/元数据当即完成，写出假记录。
+        int pickIdx = -1;
+        for (int i = 0; i < live.size(); i++) {
+            Cand cc = live.get(i);
+            if ("p2sp".equals(cc.line) && !cc.hit) continue;
+            pickIdx = i; break;
+        }
+        String picked = pickIdx < 0 ? "none" : live.get(pickIdx).line;
         long elapsed = System.currentTimeMillis() - t0;
         out.put("size", effSize);
         out.put("disk_too_low", diskTooLow);
@@ -679,9 +687,11 @@ public final class RouteSelector2 {
         // 记下候选顺序（含 picked 在首位），供下载失败时换线
         try {
             java.util.List<String> order = new java.util.ArrayList<String>();
-            if (!live.isEmpty()) order.add(live.get(0).line);
+            if (pickIdx >= 0) order.add(live.get(pickIdx).line);
             for (int i = 0; i < live.size(); i++) {
-                String ln = live.get(i).line;
+                Cand cc = live.get(i);
+                if ("p2sp".equals(cc.line) && !cc.hit) continue;
+                String ln = cc.line;
                 if (!order.contains(ln)) order.add(ln);
             }
             String[] arr = order.toArray(new String[0]);
