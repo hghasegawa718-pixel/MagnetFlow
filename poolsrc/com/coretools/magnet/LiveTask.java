@@ -331,6 +331,9 @@ public final class LiveTask {
 
     public static void start(String n) {
         SubmitLog.log("LiveTask.start " + SubmitLog.shortOf(n));
+        // 恢复任务时不经过 NewUi.startMagnet 的 sMagnet 赋值；doDownload 会以 magnet 调 start()，
+        // 必须在这里补上，否则 saveLive() 会把 live.json 的 magnet 写成空 → 下一次被杀就恢复不了。
+        if (n != null && n.startsWith("magnet:")) sMagnet = n;
         android.util.Log.i("LiveTask", "start(" + n + ") called from " + Thread.currentThread().getName());
         // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务
         finish();
