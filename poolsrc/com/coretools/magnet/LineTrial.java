@@ -683,6 +683,10 @@ final class LineTrial {
         Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
         Result last = null;
         int n = Math.min(tbPool.size(), 1);   // 试提交只用 1 个探测号
+        if (isCool(ctx, "terabox", String.valueOf(tbPool.get(0)))) {
+            Result cr = new Result(); cr.kind = "temp"; cr.reason = "探测号冷却中";
+            return cr;
+        }
         for (int ci = 0; ci < n; ci++) {
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
@@ -722,6 +726,7 @@ final class LineTrial {
                 return r;
             }
             last = r;
+            if ("temp".equals(r.kind)) markCool(ctx, "terabox", String.valueOf(tbPool.get(ci)));
         }
         return last;
     }
@@ -786,6 +791,10 @@ final class LineTrial {
         if (toks.isEmpty()) return null;
         Result last = null;
         for (int i = 0; i < toks.size() && i < 1; i++) {   // 试提交只用 1 个探测号
+            if (isCool(ctx, "cilizhai", toks.get(i))) {
+                Result cr = new Result(); cr.kind = "temp"; cr.reason = "探测号冷却中";
+                return cr;
+            }
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
                 org.json.JSONObject pre = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
@@ -822,6 +831,7 @@ final class LineTrial {
                 return r;
             }
             last = r;
+            if ("temp".equals(r.kind)) markCool(ctx, "cilizhai", toks.get(i));
         }
         return last;
     }
