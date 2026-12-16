@@ -54,6 +54,18 @@ public final class PickTest {
             // 然后拿不到 fid 直接失败。
             try { com.coretools.magnet.LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
             LiveTask.sMagnet = magnet;
+            try {
+                String h0 = com.coretools.magnet.PikpakPick.hexOf(magnet);
+                if (h0 != null && h0.length() == 40) {
+                    java.io.File d0 = new java.io.File(new java.io.File(ctx.getFilesDir(), "downloads"), "dl-" + h0);
+                    java.io.File[] fs0 = d0.listFiles();
+                    if (fs0 != null) for (java.io.File f0 : fs0)
+                        if (f0.isFile() && f0.length() == 0) {
+                            boolean ok = f0.delete();
+                            SubmitLog.log("clean stale 0B " + f0.getName() + " del=" + ok);
+                        }
+                }
+            } catch (Throwable ignore) { }
             Log.i(TAG, "start forceLine=" + forceLine);
             run(ctx, magnet, forceLine, direct);
         } catch (Throwable t) {

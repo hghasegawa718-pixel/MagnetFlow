@@ -155,10 +155,6 @@ public final class RouteSelector2 {
      */
     private static final Comparator<Cand> CMP = new Comparator<Cand>() {
         public int compare(Cand a, Cand b) {
-            // ⓪ 最近 15 分钟真的失败过（0 字节超时/等直链超时）的线排后，别再用历史光环选它
-            boolean af = com.coretools.magnet.RouteStats.recentFail(a.line);
-            boolean bf = com.coretools.magnet.RouteStats.recentFail(b.line);
-            if (af != bf) return af ? 1 : -1;
             // ① 本次实测吞吐（2MB 实拉）：谁快谁赢（规则④）。都 0 才进入下一层。
             if (a.bps != b.bps) return a.bps > b.bps ? -1 : 1;
             // ①a 相同吞吐看首字节延迟（更小更稳）
@@ -166,6 +162,10 @@ public final class RouteSelector2 {
             // ①b 种子级验证过的优先：未验证的（比如试提交没拿到字节、只靠历史吞吐）
             //     不能凭历史成绩压过已验证线路，否则死种会靠"昔日光环"排第一。
             if (a.verified != b.verified) return a.verified ? -1 : 1;
+            // ①c 最近 15 分钟真的失败过（0 字节超时）的线，在同样无实测/同验证级时排后
+            boolean af = com.coretools.magnet.RouteStats.recentFail(a.line);
+            boolean bf = com.coretools.magnet.RouteStats.recentFail(b.line);
+            if (af != bf) return af ? 1 : -1;
             // ② 历史实测吞吐（真实下载统计）：比「提交耗时」更贴近速度
             if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
             // ③ 试提交：云盘线路无直链，提交越快代表该线路对这个种子越热（仅作次要参考）

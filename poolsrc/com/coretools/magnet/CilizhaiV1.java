@@ -64,6 +64,12 @@ public final class CilizhaiV1 {
     public static boolean run(Object engine, String magnet, File target,
                               com.coretools.magnet.engine.DownloadListener listener) {
         try {
+            // 旧任务的线程还在跑时，别让它把新任务的 LiveTask.name/total 覆盖掉（跨任务污染）
+            String curMag = LiveTask.sMagnet;
+            if (curMag != null && curMag.length() > 0 && magnet != null && !curMag.equals(magnet)) {
+                SubmitLog.log("cilizhai run: stale task -> abort (" + SubmitLog.shortOf(magnet) + ")");
+                return false;
+            }
             String realName = null;
             proxyDead = false;
             SubmitLog.log("cilizhai run enter");

@@ -649,11 +649,12 @@ final class LineTrial {
         new Thread(new Runnable() {
             public void run() {
                 sSpeedRunning.add("terabox");
+                SubmitLog.log("terabox speed probe start");
                 try {
                     Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
                     java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
                     java.util.List<?> tbPool = (java.util.List<?>) pool.get("terabox");
-                    if (tbPool == null || tbPool.isEmpty()) return;
+                    if (tbPool == null || tbPool.isEmpty()) { SubmitLog.log("terabox speed probe: pool empty"); return; }
                     Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
                     Object engine = c.getConstructor().newInstance();
                     c.getMethod("setCredentialPool", java.util.List.class).invoke(engine, tbPool);
@@ -663,6 +664,7 @@ final class LineTrial {
                     java.lang.reflect.Method mres = c.getDeclaredMethod("resolve", String.class);
                     mres.setAccessible(true);
                     java.util.List<?> files = (java.util.List<?>) mres.invoke(engine, magnet);
+                    SubmitLog.log("terabox resolve n=" + (files == null ? -1 : files.size()));
                     if (files != null && !files.isEmpty()) {
                         Object f = files.get(0);
                         java.lang.reflect.Field fd = f.getClass().getDeclaredField("dlink");
@@ -675,12 +677,14 @@ final class LineTrial {
                             android.util.Log.i("LineTrial", "terabox speed bps=" + bps);
                         } else {
                             android.util.Log.i("LineTrial", "terabox speed probe no link/no data");
+                            SubmitLog.log("terabox speed probe no link (dlink=" + (dlink == null ? -1 : dlink.length()) + ")");
                         }
                     } else {
                         android.util.Log.i("LineTrial", "terabox speed probe: resolve empty");
                     }
                 } catch (Throwable t) {
                     android.util.Log.w("LineTrial", "speedProbeTerabox " + t);
+                    SubmitLog.log("terabox speed probe ex " + t);
                 } finally {
                     sSpeedRunning.remove("terabox");
                 }

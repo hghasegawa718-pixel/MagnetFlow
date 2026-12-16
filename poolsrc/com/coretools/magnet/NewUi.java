@@ -1970,6 +1970,23 @@ public final class NewUi {
         }
         LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
         SubmitLog.log("startMagnet " + SubmitLog.shortOf(magnet));
+        // 清理该种子目录里 0 字节占位文件（上次失败留下的）。
+        // 否则引擎可能把它们当成“文件已存在/已完成”，0 字节就 finish 并判成功（实测 BBB）。
+        try {
+            String h0 = PikpakPick.hexOf(magnet);
+            if (h0 != null && h0.length() == 40) {
+                java.io.File d0 = new java.io.File(new java.io.File(act.getFilesDir(), "downloads"), "dl-" + h0);
+                java.io.File[] fs0 = d0.listFiles();
+                if (fs0 != null) {
+                    for (java.io.File f : fs0) {
+                        if (f.isFile() && f.length() == 0) {
+                            boolean okDel = f.delete();
+                            SubmitLog.log("clean stale 0B " + f.getName() + " del=" + okDel);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignore) { }
         try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
         try {
             if (sHudOverlay != null) sHudOverlay.showAndReset();
