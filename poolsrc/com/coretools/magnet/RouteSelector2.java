@@ -137,6 +137,7 @@ public final class RouteSelector2 {
         long histBps;          // 该线路历史中位吞吐（真实下载统计）
         double histOk;         // 历史成功率
         boolean unknownSize;   // 文件大小未知：容量无法校验，排序时压到后面
+        boolean limited;       // 本轮试提交被限流/冷却（还没验证这个种子）：排序压后，别让它抢 picked
         boolean diskLow;       // 本地空间不足（所有线路最终都写手机）
         long maxFree;          // 该线路容量上限，用于"大小未知"时按容量排序
     }
@@ -159,6 +160,9 @@ public final class RouteSelector2 {
             if (a.bps != b.bps) return a.bps > b.bps ? -1 : 1;
             // ①a 相同吞吐看首字节延迟（更小更稳）
             if (a.ttfb != b.ttfb) return a.ttfb < b.ttfb ? -1 : 1;
+            // ①a2 本轮试提交被限流/冷却的（没验证种子）排到已验证/未标记的后面，
+            //      否则 terabox/torbox 刚报"试提交限流"还靠历史吞吐排第一 → 选中后一直等落盘。
+            if (a.limited != b.limited) return a.limited ? 1 : -1;
             // ①b 种子级验证过的优先：未验证的（比如试提交没拿到字节、只靠历史吞吐）
             //     不能凭历史成绩压过已验证线路，否则死种会靠"昔日光环"排第一。
             if (a.verified != b.verified) return a.verified ? -1 : 1;
@@ -214,6 +218,7 @@ public final class RouteSelector2 {
             if (!r.ok) {
                 if ("temp".equals(r.kind)) {
                     // 限流/冷却 ≠ 死种：线路保留，只是此轮试提交拿不到 OK
+                    c.limited = true;
                     c.note = (c.note == null ? "" : c.note) + "；试提交限流(" + r.reason + ")";
                     continue;
                 }
