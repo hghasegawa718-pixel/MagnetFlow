@@ -2521,9 +2521,6 @@ public final class NewUi {
         col.setPadding(dp(act, 18), dp(act, 16), dp(act, 18), dp(act, 12));
         sc.addView(col);
 
-        col.addView(label(act, "设置", 20, INK, Typeface.BOLD));
-        col.addView(spacer(act, 12));
-
         col.addView(label(act, "通知与清理", 12, INK2, Typeface.BOLD));
         col.addView(spacer(act, 6));
 
@@ -2643,8 +2640,19 @@ public final class NewUi {
         col.addView(label(act, "说明：同时任务数、保存目录由下载引擎固定（3 / App 私有 download 目录），界面上不可改。",
                 11, INK2, Typeface.NORMAL));
 
-        new AlertDialog.Builder(act).setTitle("设置").setView(sc)
-                .setPositiveButton("关闭", null).show();
+        final AlertDialog dlg = new AlertDialog.Builder(act).setTitle("设置").setView(sc)
+                .setPositiveButton("关闭", null).create();
+        dlg.show();
+        try {
+            android.view.Window w = dlg.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+                // 标题/按钮文字随主题（否则切夜景后标题黑字压在深色底上看不清）
+                int tid = act.getResources().getIdentifier("alertTitle", "id", "android");
+                android.view.View tv = tid > 0 ? dlg.findViewById(tid) : null;
+                if (tv instanceof TextView) ((TextView) tv).setTextColor(INK);
+            }
+        } catch (Throwable ignore) { }
     }
 
     private static android.widget.CheckBox settingSwitch(Activity act, String text, boolean on) {
