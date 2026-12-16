@@ -217,9 +217,7 @@ public final class NewUi {
             String[] icons = {"⇩", "▤", "⇄", "◉"};
             String[] labels = {"传输", "账号", "线路", "我的"};
             final List<LinearLayout> tabs = new ArrayList<LinearLayout>();
-            for (int i = 0; i < 2; i++) {
-                bottom.addView(tab(act, icons[i], labels[i], tabs, i, names, pages, title[0]));
-            }
+            bottom.addView(tab(act, icons[0], labels[0], tabs, 0, names, pages, title[0]));
             // 中间 FAB
             FrameLayout fabBox = new FrameLayout(act);
             IconView fab = new IconView(act, 4, 0xFFFFFFFF);
@@ -233,9 +231,7 @@ public final class NewUi {
             fp.gravity = Gravity.CENTER;
             fabBox.addView(fab, fp);
             bottom.addView(fabBox, new LinearLayout.LayoutParams(0, dp(act, 62), 1f));
-            for (int i = 2; i < 4; i++) {
-                bottom.addView(tab(act, icons[i], labels[i], tabs, i, names, pages, title[0]));
-            }
+            bottom.addView(tab(act, icons[3], labels[3], tabs, 3, names, pages, title[0]));
             root.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             menu.setOnClickListener(new View.OnClickListener() {
@@ -1229,6 +1225,24 @@ public final class NewUi {
             }
         });
 
+        final TextView netChk = label(act, "网络自检（检查各线路域名是否可达）", 13, ACCENT, Typeface.NORMAL);
+        LinearLayout.LayoutParams ncp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ncp.topMargin = dp(act, 10);
+        col.addView(netChk, ncp);
+        netChk.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                netChk.setText("网络自检中…");
+                final Context cx = v.getContext().getApplicationContext();
+                new Thread(new Runnable() {
+                    public void run() {
+                        final String r = NetSelfCheck.run(cx);
+                        act.runOnUiThread(new Runnable() { public void run() { netChk.setText(r); } });
+                    }
+                }).start();
+            }
+        });
+
         // 代理连通性：走一次真实出口探测（cp.cloudflare.com/generate_204），点一下重测
         final String pxSpec = act.getSharedPreferences("cfg", Context.MODE_PRIVATE)
                 .getString("proxy", "").trim();
@@ -1348,99 +1362,6 @@ public final class NewUi {
                 filesInfo.setText(downloadSummary(act));
             }
         });
-
-        LinearLayout.LayoutParams gpt = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gpt.topMargin = dp(act, 16);
-        col.addView(label(act, "自动化测试", 15, INK, Typeface.BOLD), gpt);
-        final TextView testInfo = label(act, AutoTest.summary(act), 11, INK2, Typeface.NORMAL);
-        col.addView(testInfo);
-        TextView routeBtn = label(act, "选路测量：9 条线路探测 vs 实际选择", 13, ACCENT, Typeface.NORMAL);
-        LinearLayout.LayoutParams rbp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rbp.topMargin = dp(act, 8);
-        col.addView(routeBtn, rbp);
-        routeBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (RouteLab.running) {
-                    RouteLab.stop();
-                    toast(act, "已停止选路测量");
-                } else {
-                    RouteLab.start(act.getApplicationContext());
-                    toast(act, "开始选路测量（用真实现 probeAll/pickBest）");
-                }
-            }
-        });
-
-        TextView duelBtn = label(act, "真实下载对比（3 线程 vs 8 线程，各 100MB）", 13, ACCENT, Typeface.NORMAL);
-        LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dbp.topMargin = dp(act, 8);
-        col.addView(duelBtn, dbp);
-        duelBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                SpeedLab.duel(act.getApplicationContext());
-                toast(act, "开始：3 线程下 100MB，再 8 线程下 100MB");
-            }
-        });
-        TextView labBtn = label(act, "受控测速：扫描最优线程数", 13, ACCENT, Typeface.NORMAL);
-        LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lbp.topMargin = dp(act, 8);
-        col.addView(labBtn, lbp);
-        labBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                SpeedLab.threadScan(act.getApplicationContext(), 10000);
-                toast(act, "开始扫 1/2/3/4/6/8/12 线程，每个 10 秒");
-            }
-        });
-        TextView chunkBtn = label(act, "受控测速：扫描分片大小", 13, ACCENT, Typeface.NORMAL);
-        LinearLayout.LayoutParams cbp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cbp2.topMargin = dp(act, 8);
-        col.addView(chunkBtn, cbp2);
-        chunkBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                SpeedLab.chunkScan(act.getApplicationContext(), 10000);
-                toast(act, "开始扫 1/4/16/64MB 分片（固定 4 线程）");
-            }
-        });
-
-        final TextView statInfo = label(act, RouteStats.summary(act), 11, INK2, Typeface.NORMAL);
-        col.addView(statInfo);
-        TextView statRefresh = label(act, "刷新线路历史吞吐", 13, ACCENT, Typeface.NORMAL);
-        LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srp.topMargin = dp(act, 6);
-        col.addView(statRefresh, srp);
-        statRefresh.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { statInfo.setText(RouteStats.summary(act)); }
-        });
-
-        TextView testRun = label(act, "跑 8 小时线路/测速测试", 13, ACCENT, Typeface.NORMAL);
-        LinearLayout.LayoutParams trp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        trp.topMargin = dp(act, 8);
-        col.addView(testRun, trp);
-        testRun.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (AutoTest.running) {
-                    AutoTest.stop();
-                    toast(act, "已停止测试");
-                } else {
-                    AutoTest.start(act.getApplicationContext(), 8);
-                    toast(act, "测试已启动，8 小时（熄屏也会继续）");
-                }
-                testInfo.setText(AutoTest.summary(act));
-            }
-        });
-        final Handler th = new Handler(Looper.getMainLooper());
-        th.postDelayed(new Runnable() {
-            public void run() {
-                if (act.isFinishing() || act.isDestroyed()) return;
-                testInfo.setText(AutoTest.summary(act));
-                th.postDelayed(this, 5000);
-            }
-        }, 5000);
 
         LinearLayout.LayoutParams gp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gp2.topMargin = dp(act, 16);
