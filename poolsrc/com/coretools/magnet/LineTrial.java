@@ -252,6 +252,26 @@ final class LineTrial {
     /** 供体检/展示用：该号在该线路是否处于限流冷却。 */
     public static boolean cooled(Context ctx, String line, String tok) { return isCool(ctx, line, tok); }
 
+    /** 该账号是否在体检黑名单里（denylist_<line>.jsonl 第一列 key）。试提交不该拿黑名单号当探测号。 */
+    private static boolean denied(Context ctx, String line, String key) {
+        if (key == null || key.length() == 0) return false;
+        try {
+            java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "accounts"),
+                    "denylist_" + line + ".jsonl");
+            if (!f.exists()) return false;
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            String ln;
+            while ((ln = br.readLine()) != null) {
+                int t = ln.indexOf('\t');
+                String k = t >= 0 ? ln.substring(0, t) : ln;
+                if (k.equals(key)) { br.close(); return true; }
+            }
+            br.close();
+        } catch (Throwable ignore) { }
+        return false;
+    }
+
     private static boolean isCool(Context ctx, String line, String tok) {
         loadCool(ctx);
         Long e = COOL.get(tk(line, tok));
@@ -420,6 +440,7 @@ final class LineTrial {
         for (java.util.Map<String, String> a : accs) {
             String at = a.get("access_token");
             if (at == null || at.length() < 10) continue;
+            if (denied(ctx, "torbox", a.get("email"))) continue;   // 黑名单号不当探测号
             if (isCool(ctx, "torbox", at)) continue;   // 限流冷却中的号不碰
             Result r = tryTorbox(ctx, magnet, at);
             if (r != null && "auth".equals(r.kind)) {
@@ -583,12 +604,18 @@ final class LineTrial {
     }
 
     private static Result pikpak(Context ctx, String magnet) throws Exception {
-        java.util.List<String> toks = allTokens(ctx, "pikpak_accounts.jsonl", "access_token");
-        if (toks.isEmpty()) return null;
-        // 试提交只用“专用探测号”（第一个不在冷却中的号）；其它号的每日创建次数
+        java.util.List<java.util.Map<String, String>> accs = readAccounts(ctx, "pikpak_accounts.jsonl");
+        if (accs.isEmpty()) return null;
+        // 试提交只用“专用探测号”（第一个未被拉黑、未冷却的号）；其它号的每日创建次数
         // 完整留给真下载，不再一选路就烧号。
         String tok = null;
-        for (String t : toks) { if (!isCool(ctx, "pikpak", t)) { tok = t; break; } }
+        for (java.util.Map<String, String> a : accs) {
+            String t = a.get("access_token");
+            if (t == null || t.length() < 10) continue;
+            if (denied(ctx, "pikpak", a.get("email"))) continue;
+            if (isCool(ctx, "pikpak", t)) continue;
+            tok = t; break;
+        }
         if (tok == null) {
             Result r = new Result(); r.kind = "temp"; r.reason = "探测号冷却中（保留其它号每日次数）";
             return r;
