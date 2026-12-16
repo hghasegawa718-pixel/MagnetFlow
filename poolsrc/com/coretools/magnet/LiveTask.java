@@ -173,6 +173,9 @@ public final class LiveTask {
         } catch (Throwable e) {
             android.util.Log.i("LiveTask", "shouldStop 失败 " + e);
         }
+        // 关键：live.json 的 line 必须跟着更新，否则被杀/重启后 PoolService 拿到的
+        // 还是旧线路（或“选路中”），恢复出来的就不是原线路了。
+        try { saveLive(); } catch (Throwable ignore) { }
     }
 
     /** 由 DownloadService / PickTest 在真正开始下载前调用。 */
