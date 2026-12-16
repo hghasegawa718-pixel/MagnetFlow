@@ -83,6 +83,8 @@
 
     iget-object v5, p0, Lcom/coretools/magnet/ui/DownloadService$1;->val$name:Ljava/lang/String;
 
+    invoke-static {v4}, Lcom/coretools/magnet/RetryPlan;->setCurrent(Ljava/lang/String;)V
+
     invoke-static {v4}, Lcom/coretools/magnet/RetryPlan;->logInitialLine(Ljava/lang/String;)V
     invoke-static {v2, v3, v4, v5}, Lcom/coretools/magnet/ui/DownloadService;->access$000(Lcom/coretools/magnet/ui/DownloadService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
     :try_end_0
@@ -164,6 +166,8 @@
     iget-object v3, p0, Lcom/coretools/magnet/ui/DownloadService$1;->val$magnet:Ljava/lang/String;
 
     iget-object v5, p0, Lcom/coretools/magnet/ui/DownloadService$1;->val$name:Ljava/lang/String;
+
+    invoke-static {v6}, Lcom/coretools/magnet/RetryPlan;->setCurrent(Ljava/lang/String;)V
 
     invoke-static {v6}, Lcom/coretools/magnet/RetryPlan;->logInitialLine(Ljava/lang/String;)V
     invoke-static {v2, v3, v6, v5}, Lcom/coretools/magnet/ui/DownloadService;->access$000(Lcom/coretools/magnet/ui/DownloadService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
