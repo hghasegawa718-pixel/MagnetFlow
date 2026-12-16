@@ -195,6 +195,15 @@ public final class PoolMaint {
         int ok = 0, exhausted = 0, usable = 0, unknown = 0;
         for (Map<String, String> a : pool) {
             String email = mask(a.get("email"));
+            // 限流冷却中的号：体检直接跳过（不重复打接口），按可用计入，不判死。
+            String tk0 = a.get("access_token");
+            if (tk0 == null) tk0 = a.get("token");
+            if (tk0 == null) tk0 = a.get("cookie");
+            if (tk0 != null && com.coretools.magnet.LineTrial.cooled(ctx, line, tk0)) {
+                ok++; usable++;
+                log("  " + email + " COOL 试提交限流冷却中，跳过");
+                continue;
+            }
             Res r = check(ctx, line, a);
             if (line.equals("pikpak")) { try { Thread.sleep(900); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); } }
             // 二次确认：一次 false 可能只是限流/抖动（seedr 曾因此整池被误杀）
