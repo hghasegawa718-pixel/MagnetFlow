@@ -3282,7 +3282,9 @@ public final class NewUi {
                 phase = "探测中 · 判死 " + countState(ST_DROP) + " 线 · 实测 "
                         + countState(ST_OK) + " 线";
                 sub = "判死 → 测速 → 选优";
-                if (showSince > 0 && now - showSince > 45000L) requestHide();
+                // 探测可能跑到 80~120 秒（8 条线路 + pick 决策）；45 秒就自动隐藏会让用户
+                // 只看到任务卡“选路中”而雷达不见了。保持到 5 分钟或选路真正完成。
+                if (showSince > 0 && now - showSince > 300000L) requestHide();
             }
 
             // 后台读真实探测快照（RouteSelector2 逐阶段写 routehud.json）
