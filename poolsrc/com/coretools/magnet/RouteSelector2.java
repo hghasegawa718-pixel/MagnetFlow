@@ -219,7 +219,8 @@ public final class RouteSelector2 {
                 }
                 String kindName = "dead".equals(r.kind) ? "死种"
                         : "violation".equals(r.kind) ? "违规"
-                        : "full".equals(r.kind) ? "容量" : "未知";
+                        : "full".equals(r.kind) ? "容量"
+                        : "inactive".equals(r.kind) ? "未激活" : "未知";
                 // 失败必须留下可查记录，不再静默 remove
                 JSONObject rec = new JSONObject();
                 try {
@@ -228,8 +229,9 @@ public final class RouteSelector2 {
                     dropArr.put(rec);
                 } catch (Throwable ignore) { }
                 if ("dead".equals(r.kind) || "violation".equals(r.kind)
-                        || "full".equals(r.kind) || "auth".equals(r.kind)) {
-                    it.remove();   // 规则①②③ + 账号失效：都下不了，硬排除
+                        || "full".equals(r.kind) || "auth".equals(r.kind)
+                        || "inactive".equals(r.kind)) {
+                    it.remove();   // 规则①②③ + 账号失效 + 冷门未激活：本轮都下不了，硬排除
                 }
             } else {
                 c.verified = true;   // 规则①通过：这个种子在该线路提交成功 = 非死种

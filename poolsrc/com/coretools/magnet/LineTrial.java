@@ -706,8 +706,27 @@ final class LineTrial {
                         "cloud/up_magnet_520", new String[]{"btih", h, "source", ""});
                 r.ms = System.currentTimeMillis() - t0;
                 if (pre == null) { r.kind = "error"; r.reason = "no resp"; }
+                else if (String.valueOf(pre.optString("code", "")).contains("E_OFFLINE_STATUS_PROMPT")) {
+                    // 报告 §92/§218：冷门种子秒传库有文件但没激活，转存/播放要等回源几十小时
+                    r.ok = false; r.kind = "inactive"; r.reason = "冷门未激活(E_OFFLINE_STATUS_PROMPT)";
+                }
                 else if (pre.optString("filename", "").length() > 0 || pre.optLong("filesize", 0) > 0) {
                     r.ok = true;
+                    // 再验一步：play_video 才暴露 E_OFFLINE_STATUS_PROMPT（冷门未激活，等回源几十小时）
+                    try {
+                        JSONObject add = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
+                                "cloud/add_magnet_5329", new String[]{"btih", h, "path", "/"});
+                        long f = add == null ? 0 : add.optLong("fid", 0);
+                        if (f > 0) {
+                            JSONObject pv = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
+                                    "cloud/play_video", new String[]{"fid", String.valueOf(f)});
+                            String pc = pv == null ? "" : String.valueOf(pv.optString("code", ""));
+                            if (pc.contains("E_OFFLINE_STATUS_PROMPT")) {
+                                r.ok = false; r.kind = "inactive";
+                                r.reason = "冷门未激活(play_video E_OFFLINE_STATUS_PROMPT)";
+                            }
+                        }
+                    } catch (Throwable ignore) { }
                 } else {
                     classify(r, pre.toString());
                 }
@@ -821,7 +840,14 @@ final class LineTrial {
         }
         try { loader.stopTask(tid); loader.releaseTask(tid); } catch (Throwable ignore) { }
         r.ms = System.currentTimeMillis() - t0;
-        if (alive) { r.ok = true; }
+        if (alive) {
+            r.ok = true;
+            // 迅雷试提交已经真下到字节 → 直接算实测 bps（之前 r.bps 永远 0，排序只能用历史）
+            try {
+                long dl = info.mDownloadSize;
+                if (dl > 0) r.bps = dl * 1000L / Math.max(1L, r.ms);
+            } catch (Throwable ignore) { }
+        }
         else if (err != 0 || st == 3 || st == 4) {
             r.kind = "dead"; r.reason = "xunlei status=" + st + " err=" + err;
         } else {
