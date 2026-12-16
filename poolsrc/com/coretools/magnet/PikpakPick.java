@@ -920,27 +920,66 @@ public final class PikpakPick {
         // 8 线程时每段 12.5MB，线程很快撞段尾干等，连接开销还摊进去了。
         // 所以按「每段至少 32MB」定线程数，而不是无脑加：
         int threads = (int) Math.max(1, Math.min(8, size / (32L << 20)));
-        RandomAccessFile raf = new RandomAccessFile(out, "rw");
-        try { raf.setLength(0); } catch (Throwable ignore) { }
-        raf.close();
         long part = size / threads + 1;
-        List<Thread> ts = new ArrayList<Thread>();
-        final long[] done = new long[1];
-        final String[] err = new String[1];
+        java.util.List<long[]> segs = new java.util.ArrayList<long[]>();
         for (int i = 0; i < threads; i++) {
-            final long start = i * part;
-            final long end = Math.min(size - 1, start + part - 1);
-            if (start > end) break;
+            long s0 = i * part, e0 = Math.min(size - 1, s0 + part - 1);
+            if (s0 > e0) break;
+            segs.add(new long[]{s0, e0, 0});
+        }
+        // ---- 断点续传：每段已下字节记在 out.seg（进程被杀/重启后接着下，不从头来）----
+        final java.io.File segFile = new java.io.File(out.getPath() + ".seg");
+        boolean resumed = false;
+        if (out.exists() && out.length() > 0 && segFile.exists()) {
+            try {
+                java.io.FileInputStream si = new java.io.FileInputStream(segFile);
+                java.io.ByteArrayOutputStream sb0 = new java.io.ByteArrayOutputStream();
+                byte[] b0 = new byte[8192]; int n0;
+                while ((n0 = si.read(b0)) > 0) sb0.write(b0, 0, n0);
+                si.close();
+                org.json.JSONObject jo = new org.json.JSONObject(sb0.toString("UTF-8"));
+                if (jo.optLong("size", -1) == size) {
+                    org.json.JSONArray ja = jo.optJSONArray("segs");
+                    if (ja != null && ja.length() == segs.size()) {
+                        for (int i = 0; i < segs.size(); i++) {
+                            org.json.JSONArray a = ja.optJSONArray(i);
+                            long len = segs.get(i)[1] - segs.get(i)[0] + 1;
+                            long d0 = a == null ? 0 : a.optLong(2, 0);
+                            if (d0 < 0 || d0 > len) d0 = 0;
+                            segs.get(i)[2] = d0;
+                        }
+                        resumed = true;
+                    }
+                }
+            } catch (Throwable ignore) { }
+        }
+        if (!resumed) {
+            for (long[] sg : segs) sg[2] = 0;
+            RandomAccessFile raf = new RandomAccessFile(out, "rw");
+            try { raf.setLength(0); } catch (Throwable ignore) { }
+            raf.close();
+        }
+        final java.util.List<long[]> fsegs = segs;
+        final long fsize = size;
+        final String[] err = new String[1];
+        saveSeg(segFile, fsize, fsegs);
+        List<Thread> ts = new ArrayList<Thread>();
+        for (int i = 0; i < segs.size(); i++) {
+            final int segIdx = i;
             Thread t = new Thread(new Runnable() {
                 public void run() {
                     try {
+                        long[] sg = fsegs.get(segIdx);
+                        final long start, end;
+                        synchronized (fsegs) { start = sg[0] + sg[2]; end = sg[1]; }
+                        if (start > end) return;   // 这一段上次已下完
                         HttpURLConnection c = (HttpURLConnection) new URL(it.url).openConnection();
                         c.setRequestProperty("User-Agent", UA);
                         c.setRequestProperty("Range", "bytes=" + start + "-" + end);
                         c.setConnectTimeout(20000);
                         c.setReadTimeout(60000);
                         int code = c.getResponseCode();
-                        if (code != 206) {   // 服务端忽略 Range 时三个线程会各写全量，文件直接错位
+                        if (code != 206) {
                             err[0] = "服务器不支持分段下载（HTTP " + code + "）";
                             try { c.disconnect(); } catch (Throwable ignore) { }
                             return;
@@ -950,6 +989,7 @@ public final class PikpakPick {
                         f.seek(start);
                         byte[] buf = new byte[65536];
                         long pos = start;
+                        long lastSave = System.currentTimeMillis();
                         int n;
                         while ((n = in.read(buf)) > 0) {
                             if (LiveTask.cancelled()) {
@@ -962,10 +1002,17 @@ public final class PikpakPick {
                             if (n <= 0) break;
                             f.write(buf, 0, n);
                             pos += n;
-                            synchronized (done) { done[0] += n; }
-                            LiveTask.progress(it.name, done[0], size, 0);
-                            ProgressNotifier.update(ctx, it.name, done[0], size);
-                            l.onProgress(it.name, done[0], size);
+                            long totalNow;
+                            synchronized (fsegs) {
+                                sg[2] += n;
+                                totalNow = 0;
+                                for (long[] x : fsegs) totalNow += x[2];
+                            }
+                            LiveTask.progress(it.name, totalNow, fsize, 0);
+                            ProgressNotifier.update(ctx, it.name, totalNow, fsize);
+                            l.onProgress(it.name, totalNow, fsize);
+                            long now = System.currentTimeMillis();
+                            if (now - lastSave > 1000L) { lastSave = now; saveSeg(segFile, fsize, fsegs); }
                         }
                         f.close();
                         in.close();
@@ -979,9 +1026,31 @@ public final class PikpakPick {
             t.start();
         }
         for (Thread t : ts) t.join();
-        raf.close();
         if (err[0] != null) throw new Exception(err[0]);
         if (size > 0 && out.length() != size) throw new Exception("大小不一致 " + out.length() + "/" + size);
+        try { segFile.delete(); } catch (Throwable ignore) { }
+    }
+
+    /** 存分段的已下字节（.seg），原子替换写入；进程被杀后可续。 */
+    private static void saveSeg(java.io.File f, long size, java.util.List<long[]> segs) {
+        synchronized (segs) {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("size", size);
+                org.json.JSONArray ja = new org.json.JSONArray();
+                for (long[] sg : segs) {
+                    org.json.JSONArray a = new org.json.JSONArray();
+                    a.put(sg[0]); a.put(sg[1]); a.put(sg[2]);
+                    ja.put(a);
+                }
+                o.put("segs", ja);
+                byte[] b = o.toString().getBytes("UTF-8");
+                java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp);
+                fo.write(b); fo.flush(); fo.close();
+                tmp.renameTo(f);
+            } catch (Throwable ignore) { }
+        }
     }
 
     private static String safe(String name) {
