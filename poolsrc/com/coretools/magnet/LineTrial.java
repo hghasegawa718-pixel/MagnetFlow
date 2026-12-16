@@ -595,6 +595,15 @@ final class LineTrial {
         }
         Result r = pikpakOne(ctx, tok, magnet);
         if (r != null && "temp".equals(r.kind)) markCool(ctx, "pikpak", tok);
+        // 探测号 token 过期/失效：不把整条线判死（auth 会被当 dead 排除）；
+        // 冷却这个号，改天/下次换下一个探测号。
+        if (r != null && "auth".equals(r.kind)) {
+            markCool(ctx, "pikpak", tok);
+            Result t = new Result();
+            t.kind = "temp";
+            t.reason = "探测号token失效(" + (r.reason == null ? "" : r.reason) + ")，冷却并留给下个号";
+            return t;
+        }
         return r;
     }
 
