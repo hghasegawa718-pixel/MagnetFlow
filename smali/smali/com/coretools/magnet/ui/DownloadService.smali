@@ -554,7 +554,7 @@
     # line extra 有时是空的（DownloadService$1 构造参数在特定时序下会被覆盖），
     # 空的 line 会让 MagnetRouter.engineOf 返回 null，走进「无对应引擎」直接失败。
     # 退回 RetryPlan.current（真正在跑的那条线）。
-    if-eqz p2, :line_check2
+    goto :line_check2
 
     sget-object p2, Lcom/coretools/magnet/RetryPlan;->current:Ljava/lang/String;
 
@@ -763,7 +763,10 @@
     :skip_ok_signal
     if-nez p1, :cond_5
 
-    const-string p1, "\u4e0b\u8f7d\u5931\u8d25"
+        const-string v0, "DlSvc"
+    invoke-static {v0, p2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+
+const-string p1, "\u4e0b\u8f7d\u5931\u8d25"
 
     .line 223
     invoke-direct {p0, p1}, Lcom/coretools/magnet/ui/DownloadService;->notifyFailure(Ljava/lang/String;)V
