@@ -249,6 +249,9 @@ final class LineTrial {
     private static String tk(String line, String tok) {
         return line + "|" + Integer.toHexString((tok == null ? "" : tok).hashCode());
     }
+    /** 供体检/展示用：该号在该线路是否处于限流冷却。 */
+    public static boolean cooled(Context ctx, String line, String tok) { return isCool(ctx, line, tok); }
+
     private static boolean isCool(Context ctx, String line, String tok) {
         loadCool(ctx);
         Long e = COOL.get(tk(line, tok));
@@ -325,7 +328,7 @@ final class LineTrial {
             sTok.put("seedr", tok);
             sTid.put("seedr", id);
         } else {
-            if (noSpace) { r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种"; }
+            if (noSpace) { r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种"; if (tok != null) markCool(ctx, "seedr", tok); }
             else classify(r, resp);
         }
         return r;

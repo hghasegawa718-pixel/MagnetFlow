@@ -344,11 +344,23 @@ public final class PoolMaint {
     private static Res check(Context ctx, String line, Map<String, String> a) {
         Res r = new Res();
         try {
-            if (line.equals("pikpak")) return checkPikpak(ctx, a);
-            if (line.equals("torbox")) return checkTorbox(a);
-            if (line.equals("terabox")) return checkTerabox(a);
-            if (line.equals("seedr")) return checkSeedr(a);
-            if (line.equals("cilizhai")) return checkCilizhai(a);
+            Res rr = null;
+            if (line.equals("pikpak")) rr = checkPikpak(ctx, a);
+            else if (line.equals("torbox")) rr = checkTorbox(a);
+            else if (line.equals("terabox")) rr = checkTerabox(a);
+            else if (line.equals("seedr")) rr = checkSeedr(a);
+            else if (line.equals("cilizhai")) rr = checkCilizhai(a);
+            if (rr != null) {
+                try {
+                    String tk = a.get("access_token");
+                    if (tk == null) tk = a.get("token");
+                    if (tk == null) tk = a.get("cookie");
+                    if (tk != null && com.coretools.magnet.LineTrial.cooled(ctx, line, tk)) {
+                        rr.note = (rr.note == null ? "" : rr.note) + " [试提交限流冷却中]";
+                    }
+                } catch (Throwable ignore) { }
+            }
+            return rr;
         } catch (Throwable t) {
             r.unknown = true;
             r.note = "err " + root(t);
