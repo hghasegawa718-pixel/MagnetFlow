@@ -52,7 +52,8 @@ public final class NetSelfCheck {
                 c.setReadTimeout(8000);
                 c.setRequestMethod("GET");
                 int code = c.getResponseCode();
-                r = "HTTP " + code;
+                // 有 HTTP 响应（哪怕是 401/403/404）就说明域名可达、链路通
+                r = (code > 0) ? "可达 (HTTP " + code + ")" : "失败 无响应";
             } catch (Throwable t) {
                 r = "失败 " + t.getClass().getSimpleName();
             } finally {
@@ -61,6 +62,7 @@ public final class NetSelfCheck {
             sb.append(s[0]).append(": ").append(r).append(" (")
                     .append(System.currentTimeMillis() - t0).append("ms)\n");
         }
+        sb.append("说明：有 HTTP 响应即算可达（401/403/404 也是站点在线）；只有超时/连接失败才算不通。\n");
         sb.append("若某项失败：VPN 规则模式请把该域名加入代理（或临时全局）。");
         return sb.toString();
     }
