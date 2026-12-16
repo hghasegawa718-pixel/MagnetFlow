@@ -39,6 +39,20 @@ public final class NetBind {
                     (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return "none";
 
+            // VPN 在跑时不要绑 WiFi：bindProcessToNetwork(wifi) 会把进程默认网络换成 WiFi，
+            // 直接绕过 VPN（规则/全局模式都被绕过）→ 境外线路打不开。
+            try {
+                for (Network n : cm.getAllNetworks()) {
+                    NetworkCapabilities c = cm.getNetworkCapabilities(n);
+                    if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        cm.bindProcessToNetwork(null);
+                        bound = null;
+                        Log.i(TAG, "[netbind] 检测到 VPN，跳过 WiFi 绑定，走系统默认（VPN）");
+                        return "vpn";
+                    }
+                }
+            } catch (Throwable ignore) { }
+
             Network wifi = null;
             Network mobile = null;
             for (Network n : cm.getAllNetworks()) {

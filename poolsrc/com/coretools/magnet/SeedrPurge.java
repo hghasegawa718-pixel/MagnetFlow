@@ -221,7 +221,45 @@ public final class SeedrPurge {
     }
 
     /** 直连 IP + SNI 手工发 HTTP/1.1，绕开被劫持的 DNS。 */
+    /** 先走系统 DNS/代理（尊重 VPN 规则），失败再退回写死 IP 的直连。 */
     private static String send(String url, String method, String form, String cookie, String ctype) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestMethod(method);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0");
+            c.setRequestProperty("Accept", "application/json");
+            if (cookie != null) c.setRequestProperty("Cookie", cookie);
+            if (form != null && !"GET".equals(method)) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", ctype == null ? "application/x-www-form-urlencoded" : ctype);
+                byte[] body = form.getBytes("UTF-8");
+                c.setFixedLengthStreamingMode(body.length);
+                OutputStream os = c.getOutputStream();
+                os.write(body);
+                os.flush();
+                os.close();
+            }
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+            in.close();
+            return new String(bo.toByteArray(), "UTF-8");
+        } catch (Throwable t) {
+            Log.w(TAG, "seedr host " + method + " 失败，回退 IP 直连: " + t);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        return sendViaIp(url, method, form, cookie, ctype);
+    }
+
+    private static String sendViaIp(String url, String method, String form, String cookie, String ctype) {
         String path = url.startsWith("https://" + HOST) ? url.substring(("https://" + HOST).length()) : url;
         javax.net.ssl.SSLSocket s = null;
         try {
