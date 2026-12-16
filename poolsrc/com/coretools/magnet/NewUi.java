@@ -1969,6 +1969,10 @@ public final class NewUi {
             return;
         }
         LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
+        // 新任务提交：线路标签先回到“选路中”。不能放在 LiveTask.start 里——
+        // Pikpak 重试/解析中途也会调 LiveTask.start("N 个文件")，那会把正在
+        // 下载的线路名抹成“选路中”（网络切换后必现）。
+        try { LiveTask.setLine("选路中"); } catch (Throwable ignore) { }
         SubmitLog.log("startMagnet " + SubmitLog.shortOf(magnet));
         // 清理该种子目录里 0 字节占位文件（上次失败留下的）。
         // 否则引擎可能把它们当成“文件已存在/已完成”，0 字节就 finish 并判成功（实测 BBB）。

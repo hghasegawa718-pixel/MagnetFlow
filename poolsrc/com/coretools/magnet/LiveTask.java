@@ -337,7 +337,6 @@ public final class LiveTask {
         paused = false;
         name = shortOf(n);
         stage = "准备中";
-        line = "选路中";
         done = 0;
         total = 0;
         rate = 0;
