@@ -458,7 +458,15 @@ public final class LiveTask {
         if (finished) return;
         if (n != null && n.length() > 0) name = n;
         done = d;
-        if (t > 0) total = t;   // t=0 是"未知"：不要把已知的 total 冲成 0（否则收尾条件 total>0 永远不成立）
+        if (t > 0) {
+            if (t != total) {
+                try {
+                    SubmitLog.log("progress total " + t + " (was " + total + ") name="
+                            + n + " thread=" + Thread.currentThread().getName());
+                } catch (Throwable ignore) { }
+            }
+            total = t;   // t=0 是"未知"：不要把已知的 total 冲成 0（否则收尾条件 total>0 永远不成立）
+        }
         rate = r;
         stage = "下载中";
         running = true;
@@ -466,7 +474,15 @@ public final class LiveTask {
 
     /** onStart 的总大小入口：原来 DownloadService$2.onStart 完全没用这个参数 → total 恒 0。 */
     public static void setTotal(long t) {
-        if (t > 0) total = t;
+        if (t > 0) {
+            if (t != total) {
+                try {
+                    SubmitLog.log("setTotal " + t + " (was " + total + ") thread="
+                            + Thread.currentThread().getName());
+                } catch (Throwable ignore) { }
+            }
+            total = t;
+        }
     }
 
     public static void stage(String s) {
