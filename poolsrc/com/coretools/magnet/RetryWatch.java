@@ -209,8 +209,18 @@ public final class RetryWatch {
                         // 就被判死：BT 下到 45%、55MB 也会被误杀（实测 timeout on bt after 60046ms）。
                         // 直连给 60 秒（连续 3 个窗口无增长才换），云端 180 秒。
                         long starveMs = cloudNeedWait ? 180_000L : 60_000L;
-                        boolean starved = (System.currentTimeMillis() - stuckSince) >= starveMs;
-                        boolean timeout = !newFail && !grew && (waited >= timeoutOf(running) || starved);
+                        // 网络切换/断网期间不判死：等网络恢复，stuckSince 顺延，避免把切网瞬断
+                        // 当成线路失败（WIFI↔流量切换时必现的误换线）。
+                        boolean netDown = false;
+                        try {
+                            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                                    ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE);
+                            android.net.NetworkInfo ni = cm == null ? null : cm.getActiveNetworkInfo();
+                            netDown = (ni == null || !ni.isConnected());
+                        } catch (Throwable ignore) { }
+                        if (netDown) stuckSince = System.currentTimeMillis();
+                        boolean starved = !netDown && (System.currentTimeMillis() - stuckSince) >= starveMs;
+                        boolean timeout = !netDown && !newFail && !grew && (waited >= timeoutOf(running) || starved);
                         if (grew) Log.i(TAG, "progress, keep waiting");
                         // 下一条 = 当前线路在候选里的后一位（不是数组下标 i）
                         String next = (idx + 1 < lines.length) ? lines[idx + 1] : "";
