@@ -192,7 +192,7 @@ public final class PoolMaint {
         }
         List<Map<String, String>> dead = new ArrayList<Map<String, String>>();
         sRegionBlocked = false;
-        int ok = 0, exhausted = 0, usable = 0, unknown = 0;
+        int ok = 0, exhausted = 0, usable = 0, unknown = 0, cooled = 0;
         for (Map<String, String> a : pool) {
             String email = mask(a.get("email"));
             // 限流冷却中的号：体检直接跳过（不重复打接口），按可用计入，不判死。
@@ -200,8 +200,8 @@ public final class PoolMaint {
             if (tk0 == null) tk0 = a.get("token");
             if (tk0 == null) tk0 = a.get("cookie");
             if (tk0 != null && com.coretools.magnet.LineTrial.cooled(ctx, line, tk0)) {
-                ok++; usable++;
-                log("  " + email + " COOL 试提交限流冷却中，跳过");
+                ok++; cooled++;   // 号有效但今天限流冷却：不计入“可用/暖号”
+                log("  " + email + " COOL 限流冷却中，跳过（不计可用，触发补号）");
                 continue;
             }
             Res r = check(ctx, line, a);
@@ -232,8 +232,9 @@ public final class PoolMaint {
         // 超出目标就裁掉多余的号（优先裁 assets 里最旧的，备份后生效）
         if (usable > tgt) trimTo(ctx, line, pool, usable - tgt);
         if (usable > tgt) usable = tgt;
-        log("  => ok=" + ok + " usable=" + usable + " exhausted=" + exhausted
-                + " dead=" + dead.size() + " total=" + pool.size() + " target=" + tgt);
+        log("  => ok=" + ok + " usable=" + usable + " cooled=" + cooled
+                + " exhausted=" + exhausted + " dead=" + dead.size()
+                + " total=" + pool.size() + " target=" + tgt);
         boolean netDown = usable == 0 && ok == 0 && dead.isEmpty() && unknown == pool.size();
         // unknown 升级：连续 3 轮"一条都没登进去"就不再当网络问题，明确告诉用户
         if (usable == 0 && ok == 0 && unknown > 0) {
