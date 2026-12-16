@@ -3256,7 +3256,12 @@ public final class NewUi {
             if (line.length() > 0) lastLine = line;
 
             boolean pickStage = "pick".equals(hudStage) && pickedName.length() > 0;
-            if (pickStage) {
+            boolean landed = LiveTask.running && (LiveTask.done > 0 || LiveTask.rate > 0);
+            if (pickStage && !landed) {
+                pickShownAt = 0;
+                phase = "选路完成 · 选中 " + pickedName + " · 等首次落盘…";
+                sub = "还没出现实际下载字节，雷达不收起";
+            } else if (pickStage) {
                 if (pickShownAt == 0) pickShownAt = now;
                 phase = "选路完成 · 选中 " + pickedName + (LiveTask.running ? " · 下载中" : " · 完成");
                 StringBuilder sb = new StringBuilder();

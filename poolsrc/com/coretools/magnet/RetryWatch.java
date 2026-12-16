@@ -200,7 +200,16 @@ public final class RetryWatch {
                         // 慢但在动就不算死（原来纯秒表会把健康的大文件误判成超时）
                         if (grew) stuckSince = System.currentTimeMillis();
                         // 0 字节空等 20 秒就早判死换线（原来云端要等 5 分钟）
-                        boolean starved = (System.currentTimeMillis() - stuckSince) >= 20_000L;
+                        // 云端线路（pikpak/seedr/torbox/xunlei/terabox/cilizhai）先要提交离线、
+                        // 等云端处理后才能拿直链，20 秒根本不够 —— 给 120 秒；BT/p2sp/webseed 仍 20 秒。
+                        boolean cloudNeedWait = "pikpak".equals(running) || "seedr".equals(running)
+                                || "torbox".equals(running) || "xunlei".equals(running)
+                                || "terabox".equals(running) || "cilizhai".equals(running);
+                        // 20 秒 tick + 20 秒 starved 阈值 ⇒ 只要某一次 20 秒窗口没看到增长
+                        // 就被判死：BT 下到 45%、55MB 也会被误杀（实测 timeout on bt after 60046ms）。
+                        // 直连给 60 秒（连续 3 个窗口无增长才换），云端 180 秒。
+                        long starveMs = cloudNeedWait ? 180_000L : 60_000L;
+                        boolean starved = (System.currentTimeMillis() - stuckSince) >= starveMs;
                         boolean timeout = !newFail && !grew && (waited >= timeoutOf(running) || starved);
                         if (grew) Log.i(TAG, "progress, keep waiting");
                         // 下一条 = 当前线路在候选里的后一位（不是数组下标 i）

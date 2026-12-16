@@ -43,6 +43,9 @@ import javax.crypto.spec.SecretKeySpec;
 public final class CilizhaiV1 {
 
     private static final String TAG = "CoreTools";
+    // 磁力宅只给低清版（30MB≠种子原片）的种子：本次进程内记住，选路时不再反复试
+    private static final java.util.Set<String> LOW_RES_SEEDS =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
     private static final String BASE = "https://web.miao2021.cn/web_api/";
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
@@ -88,6 +91,11 @@ public final class CilizhaiV1 {
             if (btih == null) {
                 Log.w(TAG, "[cilizhai-v1] 解析 infohash 失败");
                 SubmitLog.log("cilizhai parse btih fail");
+                return false;
+            }
+            if (LOW_RES_SEEDS.contains(btih)) {
+                SubmitLog.log("cilizhai skip: 已知磁力宅只给低清版，直接换线 ("
+                        + SubmitLog.shortOf(btih) + ")");
                 return false;
             }
 
@@ -278,8 +286,9 @@ public final class CilizhaiV1 {
             if (real > 0 && size > 0 && real < size * 9 / 10) {
                 // 种子真实大小以多线路/元数据为准（BBB 实测原片 276,134,947，torbox 真下完）
                 // 磁力宅 high_res 只给 30,253,906（1/9）→ 不是原片，判本线失败换线
-                SubmitLog.log("cilizhai reject: link=" + real + " != seed=" + size);
-                Log.w(TAG, "[cilizhai-v1] 直链大小不符 种子=" + size + " 直链=" + real);
+                if (btih != null) LOW_RES_SEEDS.add(btih);
+                SubmitLog.log("cilizhai 低清版: link=" + real + " != seed=" + size + " → 拒收换线");
+                Log.w(TAG, "[cilizhai-v1] 磁力宅只给低清版 种子=" + size + " 直链=" + real + " -> 拒收换线");
                 return false;
             }
             if (real > 0) {
@@ -478,8 +487,9 @@ public final class CilizhaiV1 {
                 if (url.indexOf("qiankun6.com") > 0) { xor1 = true; bigBlock = true; }
                 long real = probeLength(url, proxyOf(engine));
                 if (real > 0 && fsz > 0 && real < fsz * 9 / 10) {
-                    SubmitLog.log("cilizhai reject (picked): link=" + real + " != seed=" + fsz);
-                    listener.onError("[cilizhai-v1] 直链大小不符 种子=" + fsz + " 直链=" + real);
+                    LOW_RES_SEEDS.add(btih);
+                    SubmitLog.log("cilizhai 低清版(picked): link=" + real + " != seed=" + fsz + " → 拒收换线");
+                    listener.onError("[cilizhai-v1] 磁力宅只给低清版 种子=" + fsz + " 直链=" + real + "，已拒收换线");
                     return 1;
                 }
                 if (real > 0) fsz = real;
