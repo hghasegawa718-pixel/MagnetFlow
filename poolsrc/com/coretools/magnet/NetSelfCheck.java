@@ -62,6 +62,7 @@ public final class NetSelfCheck {
             sb.append(s[0]).append(": ").append(r).append(" (")
                     .append(System.currentTimeMillis() - t0).append("ms)\n");
         }
+        sb.append("若某项失败：VPN 规则模式请把该域名加入代理（或临时全局）。");
         return sb.toString();
     }
 }
