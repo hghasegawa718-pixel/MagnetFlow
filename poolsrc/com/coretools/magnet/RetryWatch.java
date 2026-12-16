@@ -208,7 +208,7 @@ public final class RetryWatch {
                         // 20 秒 tick + 20 秒 starved 阈值 ⇒ 只要某一次 20 秒窗口没看到增长
                         // 就被判死：BT 下到 45%、55MB 也会被误杀（实测 timeout on bt after 60046ms）。
                         // 直连给 60 秒（连续 3 个窗口无增长才换），云端 180 秒。
-                        long starveMs = cloudNeedWait ? 180_000L : 60_000L;
+                        long starveMs = cloudNeedWait ? 300_000L : 60_000L;
                         // 网络切换/断网期间不判死：等网络恢复，stuckSince 顺延，避免把切网瞬断
                         // 当成线路失败（WIFI↔流量切换时必现的误换线）。
                         boolean netDown = false;
