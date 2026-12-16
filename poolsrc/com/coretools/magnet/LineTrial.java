@@ -223,6 +223,50 @@ final class LineTrial {
     private static final java.util.Map<String, Object[]> TRIAL_CACHE =
             new java.util.concurrent.ConcurrentHashMap<String, Object[]>();
 
+    // 账号限流冷却：某号某线路被限流后，今天不再拿它去做试提交（否则把每日次数打光）。
+    private static final java.util.Map<String, Long> COOL =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static boolean coolLoaded;
+
+    private static synchronized void loadCool(Context ctx) {
+        if (coolLoaded) return;
+        coolLoaded = true;
+        try {
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "trial_cool.json");
+            if (!f.exists()) return;
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            byte[] b = new byte[(int) Math.min(f.length(), 512 * 1024)];
+            int n = in.read(b); in.close();
+            JSONObject j = new JSONObject(new String(b, 0, Math.max(0, n), "UTF-8"));
+            java.util.Iterator<String> it = j.keys();
+            long now = System.currentTimeMillis();
+            while (it.hasNext()) {
+                String k = it.next(); long e = j.optLong(k, 0);
+                if (e > now) COOL.put(k, e);
+            }
+        } catch (Throwable ignore) { }
+    }
+    private static String tk(String line, String tok) {
+        return line + "|" + Integer.toHexString((tok == null ? "" : tok).hashCode());
+    }
+    private static boolean isCool(Context ctx, String line, String tok) {
+        loadCool(ctx);
+        Long e = COOL.get(tk(line, tok));
+        return e != null && e > System.currentTimeMillis();
+    }
+    private static void markCool(Context ctx, String line, String tok) {
+        try {
+            loadCool(ctx);
+            long e = System.currentTimeMillis() + 12 * 3600_000L;   // 冷却 12 小时
+            COOL.put(tk(line, tok), e);
+            JSONObject j = new JSONObject();
+            for (java.util.Map.Entry<String, Long> en : COOL.entrySet()) j.put(en.getKey(), en.getValue());
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(
+                    new java.io.File(ctx.getFilesDir(), "trial_cool.json"));
+            fo.write(j.toString().getBytes("UTF-8")); fo.close();
+        } catch (Throwable ignore) { }
+    }
+
     private static Result probe0(Context ctx, String line, String magnet) {
         try {
             if ("seedr".equals(line))    return seedr(ctx, magnet);
@@ -281,7 +325,7 @@ final class LineTrial {
             sTok.put("seedr", tok);
             sTid.put("seedr", id);
         } else {
-            if (noSpace) { r.kind = "full"; r.reason = "账号空间不足(" + rp + ")"; }
+            if (noSpace) { r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种"; }
             else classify(r, resp);
         }
         return r;
@@ -373,6 +417,7 @@ final class LineTrial {
         for (java.util.Map<String, String> a : accs) {
             String at = a.get("access_token");
             if (at == null || at.length() < 10) continue;
+            if (isCool(ctx, "torbox", at)) continue;   // 限流冷却中的号不碰
             Result r = tryTorbox(ctx, magnet, at);
             if (r != null && "auth".equals(r.kind)) {
                 // token 过期/失效：先用 refresh_token 续期再试一次
@@ -389,6 +434,7 @@ final class LineTrial {
             }
             if (r == null) continue;
             last = r;
+            if ("temp".equals(r.kind)) { markCool(ctx, "torbox", at); return r; }
             if (r.ok || "dead".equals(r.kind) || "violation".equals(r.kind)
                     || "full".equals(r.kind)) return r;
             Log.i("LineTrial", "torbox " + r.kind + "(" + r.reason + ") -> 换下一个号");
@@ -536,14 +582,17 @@ final class LineTrial {
     private static Result pikpak(Context ctx, String magnet) throws Exception {
         java.util.List<String> toks = allTokens(ctx, "pikpak_accounts.jsonl", "access_token");
         if (toks.isEmpty()) return null;
-        Result last = null;
-        for (int ti = 0; ti < toks.size() && ti < 3; ti++) {
-            Result r = pikpakOne(ctx, toks.get(ti), magnet);
-            if (r != null && r.ok) return r;
-            last = r;
-            if (r != null && !("full".equals(r.kind) || "temp".equals(r.kind) || "auth".equals(r.kind))) return r;
+        // 试提交只用“专用探测号”（第一个不在冷却中的号）；其它号的每日创建次数
+        // 完整留给真下载，不再一选路就烧号。
+        String tok = null;
+        for (String t : toks) { if (!isCool(ctx, "pikpak", t)) { tok = t; break; } }
+        if (tok == null) {
+            Result r = new Result(); r.kind = "temp"; r.reason = "探测号冷却中（保留其它号每日次数）";
+            return r;
         }
-        return last;
+        Result r = pikpakOne(ctx, tok, magnet);
+        if (r != null && "temp".equals(r.kind)) markCool(ctx, "pikpak", tok);
+        return r;
     }
 
     private static Result pikpakOne(Context ctx, String tok, String magnet) throws Exception {
@@ -621,7 +670,7 @@ final class LineTrial {
         if (tbPool == null || tbPool.isEmpty()) return null;
         Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
         Result last = null;
-        int n = Math.min(tbPool.size(), 12);
+        int n = Math.min(tbPool.size(), 1);   // 试提交只用 1 个探测号
         for (int ci = 0; ci < n; ci++) {
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
@@ -724,7 +773,7 @@ final class LineTrial {
         java.util.List<String> toks = allTokens(ctx, "cilizhai_accounts.jsonl", "token");
         if (toks.isEmpty()) return null;
         Result last = null;
-        for (int i = 0; i < toks.size() && i < 4; i++) {
+        for (int i = 0; i < toks.size() && i < 1; i++) {   // 试提交只用 1 个探测号
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
                 org.json.JSONObject pre = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
