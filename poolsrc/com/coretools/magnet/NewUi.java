@@ -1804,18 +1804,32 @@ public final class NewUi {
                     on++;
                 }
                 if (on == 0) { toast(act, "至少要勾一个文件"); return; }
-                // 已下载过（本地 downloads 里已有完整同大小的文件）：别当新任务重下，
-                // 否则选到 bt 后 libtorrent 认为没东西可下，会 60 秒被 RetryWatch 判死换线。
+                // 已下载过（私有 downloads 或公共 Download/CoreTools 里已有完整同大小文件）：
+                // 别当新任务重下，否则选到 bt 后 libtorrent 认为没东西可下，会 60 秒被 RetryWatch 判死换线。
                 try {
                     java.io.File dd = new java.io.File(act.getFilesDir(), "downloads");
+                    java.io.File pub = new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
+                            android.os.Environment.DIRECTORY_DOWNLOADS), "CoreTools");
                     boolean allDone = true;
                     for (int i = 0; i < n; i++) {
                         if (!sel[i]) continue;
                         String pp = files.get(i).path;
                         int sl = pp.lastIndexOf('/');
                         String nm = sl >= 0 ? pp.substring(sl + 1) : pp;
-                        java.io.File f0 = new java.io.File(dd, nm);
-                        if (!(f0.exists() && f0.length() == files.get(i).size)) { allDone = false; break; }
+                        long sz = files.get(i).size;
+                        boolean found = false;
+                        for (java.io.File d : new java.io.File[]{dd, pub}) {
+                            if (d == null || !d.exists()) continue;
+                            java.io.File[] lf = d.listFiles();
+                            if (lf == null) continue;
+                            for (java.io.File f0 : lf) {
+                                if (f0.length() != sz) continue;
+                                String fn = f0.getName();
+                                if (fn.equals(nm) || fn.startsWith(nm + " (")) { found = true; break; }
+                            }
+                            if (found) break;
+                        }
+                        if (!found) { allDone = false; break; }
                     }
                     if (allDone) {
                         toast(act, "这些文件已经在本地下载完成，无需重复下载");
