@@ -198,73 +198,85 @@ public final class PikpakEngineV2 implements LineEngine {
     }
 
     private boolean fetch(PikpakPick.Item it, File target, DownloadListener l) {
-        HttpURLConnection c = null;
-        InputStream in = null;
-        FileOutputStream fo = null;
-        try {
-            URL u = new URL(it.url);
-            c = (HttpURLConnection) (proxy == null ? u.openConnection() : u.openConnection(proxy));
-            c.setConnectTimeout(20000);
-            c.setReadTimeout(30000);
-            c.setRequestProperty("User-Agent", "Mozilla/5.0");
-            int code = c.getResponseCode();
-            if (code != 200 && code != 206) {
-                l.onError("pikpak: 直链 HTTP " + code);
-                return false;
-            }
-            long total = (it.size > 0) ? it.size : c.getContentLength();
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            in = c.getInputStream();
-            fo = new FileOutputStream(target);
-            byte[] buf = new byte[262144];
-            long done = 0;
-            long t0 = System.currentTimeMillis();
-            long lastAt = t0;
-            long lastDone = 0;
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (LiveTask.cancelled()) {
-                    Log.i(TAG, "[pikpak-v2] 取消，删半成品");
-                    try {
-                        fo.close();
-                        fo = null;
-                        target.delete();
-                    } catch (Throwable ignore) {
-                    }
+        final int MAX_ATTEMPTS = 6;
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        Throwable lastErr = null;
+        for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+            if (LiveTask.cancelled()) return false;
+            HttpURLConnection c = null;
+            InputStream in = null;
+            FileOutputStream fo = null;
+            boolean shortRead = false;
+            try {
+                long have = target.exists() ? target.length() : 0L;
+                if (it.size > 0 && have >= it.size) break;
+                URL u = new URL(it.url);
+                c = (HttpURLConnection) (proxy == null ? u.openConnection() : u.openConnection(proxy));
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(45000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0");
+                if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
+                int code = c.getResponseCode();
+                boolean resume = have > 0 && code == 206;
+                if (code != 200 && code != 206) {
+                    if (code == 416 && have > 0) break;
+                    l.onError("pikpak: 直链 HTTP " + code);
                     return false;
                 }
-                fo.write(buf, 0, n);
-                done += n;
-                long now = System.currentTimeMillis();
-                if (now - lastAt >= 500) {
-                    double bps = (done - lastDone) * 1000.0 / Math.max(1, now - lastAt);
-                    l.onProgress(done, total, bps);
-                    lastAt = now;
-                    lastDone = done;
+                long total = (it.size > 0) ? it.size : c.getContentLength();
+                in = c.getInputStream();
+                fo = new FileOutputStream(target, resume);
+                byte[] buf = new byte[262144];
+                long done = resume ? have : 0;
+                long t0 = System.currentTimeMillis();
+                long lastAt = t0, lastDone = done;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (LiveTask.cancelled()) {
+                        Log.i(TAG, "[pikpak-v2] 取消，删半成品");
+                        try { fo.close(); fo = null; target.delete(); } catch (Throwable ignore) { }
+                        return false;
+                    }
+                    fo.write(buf, 0, n);
+                    done += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastAt >= 500) {
+                        double bps = (done - lastDone) * 1000.0 / Math.max(1, now - lastAt);
+                        l.onProgress(done, total, bps);
+                        lastAt = now;
+                        lastDone = done;
+                    }
                 }
+                fo.flush();
+                if (total > 0 && done < total) {
+                    shortRead = true;
+                    lastErr = new java.io.IOException("short read " + done + "/" + total);
+                } else {
+                    l.onProgress(done, total, 0);
+                    try {
+                        com.coretools.magnet.CloudPurge.purgeAsync(LiveTask.appCtx, "pikpak",
+                                target.getName());
+                    } catch (Throwable ignore) { }
+                    l.onDone(target, done);
+                    return true;
+                }
+            } catch (Throwable t) {
+                lastErr = t;
+                Log.w(TAG, "[pikpak-v2] fetch attempt " + attempt + "/" + MAX_ATTEMPTS + " fail: " + t);
+            } finally {
+                try { if (fo != null) fo.close(); } catch (Throwable ignore) { }
+                try { if (in != null) in.close(); } catch (Throwable ignore) { }
+                if (c != null) c.disconnect();
             }
-            fo.flush();
-            l.onProgress(done, total, 0);
-            try {
-                com.coretools.magnet.CloudPurge.purgeAsync(LiveTask.appCtx, "pikpak",
-                        target.getName());
-            } catch (Throwable ignore) { }
-            l.onDone(target, done);
-            return true;
-        } catch (Throwable t) {
-            l.onError("pikpak: " + t);
-            return false;
-        } finally {
-            try {
-                if (fo != null) fo.close();
-            } catch (Throwable ignore) {
+            if (shortRead) {
+                Log.w(TAG, "[pikpak-v2] short read, resume attempt " + (attempt + 1));
             }
-            try {
-                if (in != null) in.close();
-            } catch (Throwable ignore) {
-            }
-            if (c != null) c.disconnect();
+            try { Thread.sleep(Math.min(4000L, 500L * attempt)); }
+            catch (InterruptedException ie) { return false; }
         }
+        if (lastErr != null) l.onError("pikpak: " + lastErr);
+        else if (!LiveTask.cancelled()) l.onError("pikpak: 下载未完成");
+        return false;
     }
 }

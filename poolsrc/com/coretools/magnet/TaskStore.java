@@ -100,6 +100,7 @@ public final class TaskStore {
         }
         long size = f.length();
         String name = f.getName();
+        if (name.startsWith(".") || name.endsWith(".js") || name.endsWith(".wsstate")) { Log.i(TAG, "skip state " + name); return; }
         // 防 651B 假完成：WsResume 的 .wsstate 内容（total\nstart,end,pos…）被改名成 hash 名混进产物
         if (size <= 8192 && looksLikeWsState(f)) { Log.i(TAG, "skip wsstate-like " + name); return; }
         // 占位名（dl-xxx / 纯 hash / uuid）才需要查映射；真实文件名直接用，
