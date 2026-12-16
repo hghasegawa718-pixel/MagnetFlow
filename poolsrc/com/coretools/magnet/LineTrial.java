@@ -203,6 +203,27 @@ final class LineTrial {
     /** 对一条线路做试提交。返回 null 表示该线路没有实现试提交。 */
     static Result probe(Context ctx, String line, String magnet) {
         if (ctx == null || line == null || magnet == null) return null;
+        // 试提交=真的创建任务，会消耗账号每日次数（pikpak task_daily_create_limit 就是这么来的）。
+        // 同一个种子 6 小时内只试一次，避免反复选路把整池号的每日额度打光。
+        String ck = null;
+        try { ck = line + "|" + PikpakPick.hexOf(magnet); } catch (Throwable ignore) { }
+        if (ck != null) {
+            Object[] c = TRIAL_CACHE.get(ck);
+            if (c != null && System.currentTimeMillis() - ((Long) c[1]) < 6 * 3600_000L) {
+                return (Result) c[0];
+            }
+        }
+        Result rr = probe0(ctx, line, magnet);
+        if (ck != null && rr != null) {
+            TRIAL_CACHE.put(ck, new Object[]{rr, System.currentTimeMillis()});
+        }
+        return rr;
+    }
+
+    private static final java.util.Map<String, Object[]> TRIAL_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, Object[]>();
+
+    private static Result probe0(Context ctx, String line, String magnet) {
         try {
             if ("seedr".equals(line))    return seedr(ctx, magnet);
             if ("torbox".equals(line))   return torbox(ctx, magnet);
@@ -516,7 +537,7 @@ final class LineTrial {
         java.util.List<String> toks = allTokens(ctx, "pikpak_accounts.jsonl", "access_token");
         if (toks.isEmpty()) return null;
         Result last = null;
-        for (int ti = 0; ti < toks.size() && ti < 12; ti++) {
+        for (int ti = 0; ti < toks.size() && ti < 3; ti++) {
             Result r = pikpakOne(ctx, toks.get(ti), magnet);
             if (r != null && r.ok) return r;
             last = r;
