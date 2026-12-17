@@ -21,6 +21,7 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -371,6 +372,68 @@ public class TeraboxEngine implements LineEngine {
     // ======================================================================
     // 离线链路
     // ======================================================================
+
+    /**
+     * 只做 query_magnetinfo 拿文件列表（不提交离线、不占空间）——给「预览元数据」用。
+     * 读 files/accounts/terabox_accounts.jsonl 里的凭据逐个试。
+     */
+    public static List<com.coretools.magnet.MagnetPreview.Item> previewFiles(String magnet) {
+        List<com.coretools.magnet.MagnetPreview.Item> out =
+                new ArrayList<com.coretools.magnet.MagnetPreview.Item>();
+        if (isEmpty(magnet)) return out;
+        List<Map<String, String>> creds = new ArrayList<Map<String, String>>();
+        try {
+            java.io.File f = new java.io.File(
+                    com.coretools.magnet.LiveTask.appCtx.getFilesDir(),
+                    "accounts/terabox_accounts.jsonl");
+            if (f.exists()) {
+                java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+                String line;
+                while ((line = br.readLine()) != null && creds.size() < 8) {
+                    try {
+                        JSONObject o = new JSONObject(line);
+                        Map<String, String> m = new HashMap<String, String>();
+                        java.util.Iterator<String> it = o.keys();
+                        while (it.hasNext()) { String k = it.next(); m.put(k, String.valueOf(o.opt(k))); }
+                        if (!isEmpty(m.get("ndus"))) creds.add(m);
+                    } catch (Throwable ignore) { }
+                }
+                br.close();
+            }
+        } catch (Throwable ignore) { }
+        for (Map<String, String> c : creds) {
+            try {
+                TeraboxEngine e = new TeraboxEngine();
+                e.setCredential(c);
+                if (isEmpty(e.jsToken) || isEmpty(e.bdstoken)) e.ensureDownloadContext();
+                Map<String, String> miForm = new LinkedHashMap<String, String>();
+                miForm.put("method", "query_magnetinfo");
+                miForm.put("source_url", magnet);
+                miForm.put("type", "4");
+                Resp mi = e.postForm("/rest/2.0/services/cloud_dl", e.common(), miForm);
+                if (mi == null || mi.code != 200) {
+                    android.util.Log.i("CoreTools", "[terabox] preview code=" + (mi == null ? -1 : mi.code));
+                    continue;
+                }
+                JSONArray arr = new JSONObject(mi.body).optJSONArray("magnet_info");
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject f2 = arr.optJSONObject(i);
+                    if (f2 == null) continue;
+                    String fn = f2.optString("file_name", "");
+                    if (fn.length() == 0) continue;
+                    com.coretools.magnet.MagnetPreview.Item it =
+                            new com.coretools.magnet.MagnetPreview.Item();
+                    it.path = fn;
+                    it.size = f2.optLong("file_size", f2.optLong("size", 0));
+                    out.add(it);
+                }
+                if (!out.isEmpty()) break;
+            } catch (Throwable ignore) { }
+        }
+        return out;
+    }
 
     private List<TbFile> resolve(String magnet) {
         List<TbFile> out = new ArrayList<TbFile>();

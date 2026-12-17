@@ -168,8 +168,12 @@ public final class PikpakPick {
         return sessions(ctx);
     }
 
+    private static volatile long sessCacheAt = 0L;
+    private static volatile String[][] sessCache = null;
+
     private static String[][] sessions(Context ctx) {
         try {
+            if (sessCache != null && System.currentTimeMillis() - sessCacheAt < 60000L) return sessCache;
             // 先读 files/accounts（体检刚刷新落盘的新令牌），再退回 CredentialLoader
             List<Map<String, String>> list = readFilePool(ctx);
             if (list.isEmpty()) {
@@ -220,7 +224,11 @@ public final class PikpakPick {
                 }
                 okTok.add(new String[]{tok, String.valueOf(free), em});
             }
-            if (!okTok.isEmpty()) return okTok.toArray(new String[0][]);
+            if (!okTok.isEmpty()) {
+                sessCache = okTok.toArray(new String[0][]);
+                sessCacheAt = System.currentTimeMillis();
+                return sessCache;
+            }
         } catch (Throwable t) { Log.w(TAG, "session " + t); }
         return null;
     }
@@ -396,6 +404,18 @@ public final class PikpakPick {
         }
     }
 
+    /** 从号池文件里按 email 拿密码（refresh_token 死后密码重登用）。 */
+    private static String passwordOf(Context ctx, String email) {
+        if (email == null || email.length() < 3) return null;
+        try {
+            List<Map<String, String>> list = readFilePool(ctx);
+            for (Map<String, String> m : list) {
+                if (email.equals(m.get("email"))) return m.get("password");
+            }
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
     private static String refreshLocked(Context ctx, String email, String rt) {
         try {
             JSONObject b = new JSONObject();
@@ -421,6 +441,18 @@ public final class PikpakPick {
             c.disconnect();
             if (code != 200) {
                 if (code == 400 || code == 401) {
+                    // 旋转式 refresh_token 已经失效：有密码就用 password signin 救回来
+                    try {
+                        String pwd = passwordOf(ctx, email);
+                        if (pwd != null && pwd.length() >= 6) {
+                            JSONObject sj = PoolMaint.pkSigninPwd(email, pwd);
+                            if (sj != null && sj.optString("access_token", "").length() > 20) {
+                                PoolMaint.saveTokens(ctx, "pikpak", email, sj);
+                                Log.i(TAG, "refresh 失效 → password signin 成功，已换新 token: " + email);
+                                return sj.optString("access_token");
+                            }
+                        }
+                    } catch (Throwable ignore) { }
                     if (email != null && DEAD_ACCOUNTS.add(email)) {
                         Log.w(TAG, "refresh " + code + " 账号 refresh_token 失效，已标记不再重试: "
                                 + email);

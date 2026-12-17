@@ -72,6 +72,16 @@ public final class MagnetPreview {
                 } else SubmitLog.log("preview path2 miss");
             } catch (Throwable ignore) { }
         }}, "pv-xunlei").start();
+        // 路 5：TeraBox query_magnetinfo（纯查询，不提交离线、不占空间）
+        new Thread(new Runnable() { public void run() {
+            try {
+                java.util.List<Item> fs = com.coretools.magnet.line.TeraboxEngine.previewFiles(magnetOrHash);
+                if (fs != null && !fs.isEmpty()) {
+                    SubmitLog.log("preview path5 terabox hit n=" + fs.size());
+                    once.onFiles(fs);
+                } else SubmitLog.log("preview path5 terabox miss");
+            } catch (Throwable ignore) { }
+        }}, "pv-terabox").start();
         // 路 4：PikPak 云端解析（纯 HTTP；DHT/UDP 被网络掐掉时的兜底）
         new Thread(new Runnable() { public void run() {
             try { Thread.sleep(4000); } catch (Throwable ignore) { }

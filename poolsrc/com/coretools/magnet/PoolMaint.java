@@ -783,7 +783,7 @@ public final class PoolMaint {
     }
 
     /** 把轮换后的 token 写回池文件（原地替换那一行）。 */
-    private static void saveTokens(Context ctx, String line, String email, JSONObject j) {
+    static void saveTokens(Context ctx, String line, String email, JSONObject j) {
         // refresh_token 一次性，必须写回；老号在 files 里没有行，TokenStore 会追加
         TokenStore.save(ctx, line, email,
                 j.optString("access_token", ""), j.optString("refresh_token", ""));
@@ -1510,7 +1510,7 @@ public final class PoolMaint {
         } catch (Throwable ignore) { }
     }
 
-    private static JSONObject pkSigninPwd(String email, String pwd) {
+    static JSONObject pkSigninPwd(String email, String pwd) {
         if (email == null || pwd == null || email.length() < 5 || pwd.length() < 6) return null;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
