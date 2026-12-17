@@ -117,6 +117,18 @@ public final class CilizhaiV1 {
                     new String[]{"btih", btih, "source", ""});
             SubmitLog.log("cilizhai up_magnet_520 returned " + (pre == null ? "null" : "ok"));
             if (pre == null) {
+                // 可能这个号的 up_magnet 接口异常（http 非 200 / 超时）；池里还有别的号就换一个再试
+                java.util.List<String> ts2 = engineTokens(engine);
+                for (String t2 : ts2) {
+                    if (t2 == null || t2.equals(token)) continue;
+                    SubmitLog.log("cilizhai up_magnet 备用号重试");
+                    token = t2;
+                    pre = call(token, "cloud/up_magnet_520",
+                            new String[]{"btih", btih, "source", ""});
+                    if (pre != null) break;
+                }
+            }
+            if (pre == null) {
                 Log.w(TAG, "[cilizhai-v1] up_magnet_520 失败");
                 SubmitLog.log("cilizhai up_magnet_520 null -> fail");
                 return false;
@@ -1881,6 +1893,24 @@ public final class CilizhaiV1 {
     }
 
     @SuppressWarnings("unchecked")
+    /** 取出 credPool 里全部 cilizhai 号（up_magnet 失败时换号重试用）。 */
+    private static java.util.List<String> engineTokens(Object engine) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        try {
+            java.lang.reflect.Field f = engine.getClass().getDeclaredField("credPool");
+            f.setAccessible(true);
+            Object pool = f.get(engine);
+            if (pool instanceof List) {
+                for (Object o : (List<Object>) pool) {
+                    if (!(o instanceof Map)) continue;
+                    String t = (String) ((Map<String, String>) o).get("token");
+                    if (t != null && t.length() > 10) out.add(t);
+                }
+            }
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
     private static String pickToken(Object engine) {
         try {
             java.lang.reflect.Field f = engine.getClass().getDeclaredField("credPool");
@@ -1994,11 +2024,13 @@ public final class CilizhaiV1 {
             String raw = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
             if (code != 200 || raw.length() <= 20) {
                 Log.w(TAG, "[cilizhai-v1] " + path + " http=" + code + " len=" + raw.length());
+                SubmitLog.log("cilizhai " + path + " http=" + code + " len=" + raw.length());
                 return null;
             }
             String plain = decrypt(raw);
             if (plain == null) {
                 Log.w(TAG, "[cilizhai-v1] " + path + " 解密失败");
+                SubmitLog.log("cilizhai " + path + " decrypt fail");
                 return null;
             }
             JSONObject j = new JSONObject(plain);
@@ -2006,6 +2038,7 @@ public final class CilizhaiV1 {
             if (!"SUCCESS".equals(rc)) {
                 Log.w(TAG, "[cilizhai-v1] " + path + " code=" + rc
                         + " err=" + j.optString("err", ""));
+                SubmitLog.log("cilizhai " + path + " code=" + rc + " err=" + j.optString("err", ""));
             }
             return j;
         } catch (Throwable t) {
