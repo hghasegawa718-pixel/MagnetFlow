@@ -389,6 +389,18 @@ public final class CilizhaiV1 {
                     Log.w(TAG, "[cilizhai-v1] 改名异常 " + t);
                 }
             }
+            if (done) {
+                // 单文件完成也立刻写“已完成”记录（之前只有 downloadPicked 才写，
+                // 单文件走 fetchChunks 完成后要等 sweep 5 分钟才出现，像是「跑完没任务」）
+                try {
+                    File rec = target;
+                    if (realName != null) {
+                        File dst2 = new File(target.getParentFile(), realName);
+                        if (dst2.exists()) rec = dst2;
+                    }
+                    TaskStore.addFile(LiveTask.appCtx, "cilizhai", rec);
+                } catch (Throwable ignore) { }
+            }
             return done;
         } catch (Throwable t) {
             Log.w(TAG, "[cilizhai-v1] 异常 " + t);

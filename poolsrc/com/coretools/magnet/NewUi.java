@@ -3125,6 +3125,14 @@ public final class NewUi {
                     dp(c, 290), dp(c, 290));
             lp.gravity = Gravity.CENTER;
             addView(radar, lp);
+            // 点雷达/空白处即可收起遮罩（不用中断任务）；不然探测过程会一直挂到 5 分钟自动隐藏
+            setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { hide(); }
+            });
+            radar.setClickable(true);
+            radar.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { hide(); }
+            });
         
             // 退出按钮：不想下了就点它，直接停掉当前任务并收起雷达
             TextView quit = label(c, "退出", 13, 0xFFFFFFFF, Typeface.BOLD);
