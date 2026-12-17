@@ -1281,6 +1281,8 @@ public final class CilizhaiV1 {
                     new java.util.concurrent.atomic.AtomicInteger(0);
             final java.util.concurrent.atomic.AtomicInteger okCount =
                     new java.util.concurrent.atomic.AtomicInteger(0);
+            final java.util.concurrent.atomic.AtomicInteger fails =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
             final long t0 = System.currentTimeMillis();
 
             // 注意：绝不能把 nBlocks 个块都攒在内存里（331MB 直接 OOM），
@@ -1290,6 +1292,7 @@ public final class CilizhaiV1 {
                     while (true) {
                         int i = idx.getAndIncrement();
                         if (i >= nBlocks) return;
+                        if (fails.get() >= 8) return;   // 连续多块失败：直链已 dead，别傻等
                         if (i < 4) android.util.Log.e(TAG, "[cilizhai-v1] W" + i
                                 + " cancelled=" + LiveTask.cancelled()
                                 + " paused=" + LiveTask.paused());
@@ -1319,8 +1322,13 @@ public final class CilizhaiV1 {
                             Log.w(TAG, "[cilizhai-v1] 块" + i + " 空"
                                     + (i == 0 ? "（块 0 是容器头，放弃整单）" : ""));
                             if (i == 0) return;
+                            if (fails.incrementAndGet() >= 8) {
+                                Log.w(TAG, "[cilizhai-v1] 连续 " + fails.get() + " 块失败，提前放弃（直链不可用）");
+                                return;
+                            }
                             continue;
                         }
+                        fails.set(0);
                         if (xor1) {
                             for (int b = 0; b < data.length; b++) data[b] ^= 1;
                         }
