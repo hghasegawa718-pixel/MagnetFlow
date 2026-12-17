@@ -135,8 +135,6 @@ public final class RouteSelector2 {
         long ttfb;           // 本次实测的首字节延迟（ms），越小越稳
         boolean verified;      // 是否针对"这个种子"验证过（不是只看账号）
         double secRate = -1;   // 该线路秒传率（-1=无样本）；低说明"种子吃不下"
-        long histBps;          // 该线路历史中位吞吐（真实下载统计）
-        double histOk;         // 历史成功率
         boolean unknownSize;   // 文件大小未知：容量无法校验，排序时压到后面
         boolean limited;       // 本轮试提交被限流/冷却（还没验证这个种子）：排序压后，别让它抢 picked
         boolean diskLow;       // 本地空间不足（所有线路最终都写手机）
@@ -152,7 +150,6 @@ public final class RouteSelector2 {
      * 速度证据分三层，从硬到软：
      *   ① 实测 bps（有直链的线路：bt/webseed/xunlei 实拉 2MB 测的吞吐）—— 最可信
      *   ② 试提交 trialMs（云盘线路：add_torrent 提交耗时，越快=线路越热）—— 次可信
-     *   ③ 历史 histBps/histOk（所有线路的历史实测统计）—— 兜底
      * 同分时最后才用探测延迟和线路类型 tiebreak，类型序不再压过速度。
      */
     private static final Comparator<Cand> CMP = new Comparator<Cand>() {
@@ -177,10 +174,6 @@ public final class RouteSelector2 {
             boolean at = a.trialMs >= 0, bt = b.trialMs >= 0;
             if (at != bt) return at ? -1 : 1;              // 试过的排在没试的前面
             if (at && a.trialMs != b.trialMs) return a.trialMs < b.trialMs ? -1 : 1;
-            // ③ 历史吞吐只在最后兜底（不再当“速度”看）
-            if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
-            // ④ 历史成功率兜底
-            if (a.histOk != b.histOk) return a.histOk > b.histOk ? -1 : 1;
             // ⑤ 大小未知的靠后（容量没校验过，风险高于已校验的）
             if (a.unknownSize != b.unknownSize) return a.unknownSize ? 1 : -1;
             // ⑥ 探测延迟兜底
@@ -504,16 +497,11 @@ public final class RouteSelector2 {
             try {
                 if ("pikpak".equals(c.line) && doneCached(ctx, magnet)) {
                     // 这个种子在 pikpak 上有人离线完成过：种子确定活着且能复用，直接给最高优先
-                    c.histBps = Math.max(c.histBps, 50L * 1024 * 1024);
                     c.verified = true;
                     noteAlive = true;
                 }
             } catch (Throwable ignore) { }
             try { c.secRate = RouteStats.secRate(ctx, c.line); } catch (Throwable ignore) { }
-            try {
-                RouteStats.Stat hst = RouteStats.stat(ctx, c.line);
-                if (hst != null) { c.histBps = hst.medianBps; c.histOk = hst.successRate; c.histSamples = hst.samples; }
-            } catch (Throwable ignore) { }
 
             StringBuilder note = new StringBuilder(cap.note == null ? "" : cap.note);
             if (noteAlive) note.append("；该种子在 pikpak 已完成过（可直接复用）");
@@ -631,12 +619,6 @@ public final class RouteSelector2 {
                 java.lang.reflect.Field fb = o.getClass().getDeclaredField("bps");
                 fb.setAccessible(true);
                 long bpsV = ((Long) fb.get(o)).longValue();
-                java.lang.reflect.Field fh = o.getClass().getDeclaredField("histOk");
-                fh.setAccessible(true);
-                double hokV = ((Double) fh.get(o)).doubleValue();
-                java.lang.reflect.Field fhb = o.getClass().getDeclaredField("histBps");
-                fhb.setAccessible(true);
-                long hbpsV = ((Long) fhb.get(o)).longValue();
                 Log.i(TAG, "cand " + lineV + " bps=" + bpsV);
             } catch (Throwable ignore) { }
         }
