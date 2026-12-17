@@ -3292,6 +3292,12 @@ public final class NewUi {
 
             boolean pickStage = "pick".equals(hudStage) && pickedName.length() > 0;
             boolean landed = LiveTask.running && (LiveTask.done > 0 || LiveTask.rate > 0);
+            // 只要有实际字节/速度就别等 hudStage 走到 "pick" 了：21:27 那轮 hudStage 停在 drop
+            // （低清拒收）→ 掉进 else 分支要挂满 5 分钟才隐藏，用户看着“落盘了雷达还不关”。
+            if (landed) {
+                if (pickShownAt == 0) pickShownAt = now;
+                if (now - pickShownAt > 3500L) requestHide();
+            }
             boolean switchedFromPick = pickStage && line.length() > 0 && !line.equals(pickedName);
             if (pickStage && !landed) {
                 pickShownAt = 0;
