@@ -546,6 +546,16 @@ public final class PikpakPick {
                 if (tick++ % 2 == 0) Log.i(TAG, "tasks " + summary(t.body));
             } else {
                 Log.i(TAG, "tasks code=" + (t == null ? -1 : t.code) + " body=" + cut(t == null ? "" : t.body));
+                if (t != null && t.code == 401 && email != null) {
+                    // access_token 在等待期间被轮换/失效：刷新后续用，别让整轮解析因 401 空转
+                    String fresh = refresh(com.coretools.magnet.LiveTask.appCtx, email, null);
+                    if (fresh != null && fresh.length() > 20) {
+                        tok = fresh;
+                        uid = PkSign.userIdOf(tok);
+                        Log.i(TAG, "tasks 401 → refresh token 重试 " + email);
+                        continue;
+                    }
+                }
                 if (t != null && t.body != null && t.body.contains("captcha_invalid"))
                     throw new RuntimeException("pikpak 查询任务时也被风控（captcha_invalid），已停止等待");
             }
