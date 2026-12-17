@@ -59,6 +59,8 @@ public final class NewUi {
     private static Runnable sPoll;
     /** 只重建「下载/已完成」列表，切 tab 时用，避免整页重建。 */
     private static Runnable sRefresh;
+    private static View[] sPages;
+    private static int sCurTab;
 
     /** 供 LiveTask.finish() 等后台线程调用：把重绘 post 到主线程。 */
     public static void requestRefresh() {
@@ -205,6 +207,8 @@ public final class NewUi {
             pageMine.setVisibility(View.GONE);
 
             final View[] pages = {pageDownload, pageFiles, pageFind, pageMine};
+            sPages = pages;
+            sCurTab = 0;
             final String[] names = {"下载管理", "账号池", "线路", "我的"};
 
             // ---- 底栏 ----
@@ -2804,6 +2808,22 @@ public final class NewUi {
 
     // ======================= 底部 tab =======================
 
+    /** 回到前台（例如从磁力宅登录页回来）时刷新账号页，避免还显示「无 Token」。 */
+    public static void onResumeRefresh(final Activity act) {
+        try {
+            final View[] pg = sPages;
+            if (pg == null || pg.length < 2 || pg[1] == null) return;
+            View fresh = buildAccounts(act);
+            ViewGroup fp = (ViewGroup) pg[1].getParent();
+            if (fp == null) return;
+            int pos = fp.indexOfChild(pg[1]);
+            fp.removeViewAt(pos);
+            fp.addView(fresh, pos);
+            pg[1] = fresh;
+            fresh.setVisibility(sCurTab == 1 ? View.VISIBLE : View.GONE);
+        } catch (Throwable ignore) { }
+    }
+
     private static View tab(final Activity act, String icon, String text,
                             final List<LinearLayout> all, final int idx,
                             final String[] names, final View[] pages, final TextView title) {
@@ -2823,6 +2843,7 @@ public final class NewUi {
         v.setTag(new Object[]{ic, tx});
         v.setOnClickListener(new View.OnClickListener() {
             public void onClick(View clicked) {
+                sCurTab = idx;
                 if (idx == 1) {
                     try {
                         View fresh = buildAccounts(act);

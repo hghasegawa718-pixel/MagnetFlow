@@ -265,7 +265,8 @@ public final class PoolMaint {
         }
         int tgt = target(line);
         // 超出目标就裁掉多余的号（优先裁 assets 里最旧的，备份后生效）
-        if (usable > tgt) trimTo(ctx, line, pool, usable - tgt);
+        // 不再因为“超出目标”就把号拉黑/裁掉：账号本来就难补，留着当备胎更划算
+        // （以前这行会把 torbox 这类多出来的号直接 denyAdd → 用户看到“号全没了”）
         if (usable > tgt) usable = tgt;
         log("  => ok=" + ok + " usable=" + usable + " cooled=" + cooled
                 + " exhausted=" + exhausted + " dead=" + dead.size()
