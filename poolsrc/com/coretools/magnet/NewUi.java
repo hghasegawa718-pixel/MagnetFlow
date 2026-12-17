@@ -2531,7 +2531,8 @@ public final class NewUi {
                     return;
                 }
             } catch (Throwable ignore) { }
-            sp.edit().putBoolean("onboard_done", true).apply();
+            sp.edit().putBoolean("onboard_done", true)
+                    .putLong("onboard_shown_at", System.currentTimeMillis()).apply();
 
             LinearLayout col = new LinearLayout(act);
             col.setOrientation(LinearLayout.VERTICAL);
@@ -2574,6 +2575,8 @@ public final class NewUi {
         try {
             final android.content.SharedPreferences sp = act.getSharedPreferences("ui", Context.MODE_PRIVATE);
             if (System.currentTimeMillis() - sp.getLong("clz_prompt_at", 0L) < 30 * 60 * 1000L) return;
+            // 刚弹过“首次引导”就别马上再弹“token 失效”：新号还没登录过，不是失效
+            if (System.currentTimeMillis() - sp.getLong("onboard_shown_at", 0L) < 30 * 60 * 1000L) return;
             sp.edit().putLong("clz_prompt_at", System.currentTimeMillis()).apply();
             new Thread(new Runnable() {
                 public void run() {
@@ -2593,7 +2596,8 @@ public final class NewUi {
                             br.close();
                         }
                         if (tok.length() < 8) {
-                            bad = true;
+                            // 从没登录过 → 属于“未登录”，不是“token 失效”，交给首次引导，不再弹失效框
+                            bad = false;
                         } else {
                             Class<?> c = Class.forName("com.coretools.magnet.line.CilizhaiEngine");
                             Object eng = c.getConstructor(java.net.Proxy.class).newInstance(new Object[]{null});
