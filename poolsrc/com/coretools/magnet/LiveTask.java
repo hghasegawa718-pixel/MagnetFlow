@@ -366,6 +366,13 @@ public final class LiveTask {
         total = prevTotal;
         rate = 0;
         running = true;
+        // 下载已在跑但 tasks.jsonl 里没有 running 记录（恢复/外部 START_DOWNLOAD 启动时）→ 补一条，
+        // 否则「下载中」列表是空的，用户只看到通知在跑、任务里却没有它。
+        try {
+            if (appCtx != null && TaskStore.listRunning(appCtx).isEmpty()) {
+                TaskStore.startTask(appCtx, name);
+            }
+        } catch (Throwable ignore) { }
         // 纯 BT / p2sp / webseed 这些线路本身没有文件名，
         // 起一个后台 DHT 抓元数据，拿到后把 hash 换成真名
         if (n != null && n.toLowerCase().contains("btih:")) {
