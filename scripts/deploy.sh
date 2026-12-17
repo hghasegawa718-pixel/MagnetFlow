@@ -1,0 +1,200 @@
+#!/bin/bash
+set -e
+T="$1"
+cd /root/build
+python3 splice.py >/dev/null 2>&1
+cp app-final.apk app-x.apk
+zip -q -r app-x.apk assets/ >/dev/null 2>&1 || true
+cd /tmp/solib2
+zip -q -d /root/build/app-x.apk lib/arm64-v8a/libvue-native.so lib/arm64-v8a/libxl_thunder_sdk.so >/dev/null 2>&1 || true
+zip -q -r /root/build/app-x.apk lib/ >/dev/null 2>&1 || true
+cd /root/build
+rm -rf apke$T
+java -jar APKEditor.jar d -i app-x.apk -o apke$T >/dev/null
+cd apke$T
+mkdir -p smali/classes/org/magnetflow
+mv smali/classes/com/coretools/magnet smali/classes/org/magnetflow/app 2>/dev/null || true
+grep -rl "com/coretools/magnet" smali 2>/dev/null | xargs -r sed -i 's|com/coretools/magnet|org/magnetflow/app|g' || true
+grep -rl "com\.coretools\.magnet" smali 2>/dev/null | xargs -r sed -i 's|com\.coretools\.magnet|org\.magnetflow\.app|g' || true
+sed -i 's|com\.magnetscope\.flow|org.magnetflow.app|g' AndroidManifest.xml
+sed -i 's|android:versionCode="[0-9]*"|android:versionCode="264"|; s|android:versionName="[^"]*"|android:versionName="27.4"|' AndroidManifest.xml
+sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">磁流 MagnetFlow</string>|' resources/package_1/res/values/strings.xml
+python3 - <<'EOF'
+s = open('AndroidManifest.xml').read()
+s = s.replace('<receiver android:name="org.magnetflow.app.PoolAlarm"\n              android:exported="false">', '<receiver android:name="org.magnetflow.app.PoolAlarm"\n              android:exported="true">')
+old = '''        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>'''
+new = '''        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="magnet" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="application/x-bittorrent" />
+      </intent-filter>
+    </activity>'''
+assert old in s
+s = s.replace(old, new, 1)
+s = s.replace('android:name="org.magnetflow.app.ui.MainActivity"\n              android:exported="true"', 'android:name="org.magnetflow.app.ui.MainActivity"\n              android:exported="true"\n              android:launchMode="singleTask"')
+open('AndroidManifest.xml','w').write(s)
+
+# singleTask 后重新进来的 magnet 会走 onNewIntent：重新 install 让 NewUi 读 getIntent() 弹预填框
+p = 'smali/classes/org/magnetflow/app/ui/MainActivity.smali'
+_s = open(p).read()
+if 'onNewIntent' not in _s:
+    _anc = '.method protected onCreate(Landroid/os/Bundle;)V'
+    _new = """.method protected onNewIntent(Landroid/content/Intent;)V
+    .locals 1
+
+    invoke-super {p0, p1}, Landroid/app/Activity;->onNewIntent(Landroid/content/Intent;)V
+
+    invoke-virtual {p0, p1}, Landroid/app/Activity;->setIntent(Landroid/content/Intent;)V
+
+    invoke-static {p0}, Lorg/magnetflow/app/NewUi;->install(Landroid/app/Activity;)V
+
+    return-void
+.end method
+
+"""
+    _s = _s.replace(_anc, _new + _anc, 1)
+    open(p, 'w').write(_s)
+p = 'smali/classes/org/magnetflow/app/ui/DownloadService$1.smali'
+s = open(p).read()
+s = s.replace('''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->cancelled()Z
+
+    move-result v7
+
+    if-eqz v7, :cond_1''', '''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->cancelled()Z
+
+    move-result v7
+
+    if-nez v7, :cond_1''')
+s = s.replace('''    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->isEmpty(Ljava/lang/String;)Z
+
+    move-result v7
+
+    if-nez v7, :cond_0''', '''    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->isEmpty(Ljava/lang/String;)Z
+
+    move-result v7
+
+    if-eqz v7, :cond_0''', 1)
+s = s.replace('''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->resetForNewTask()V
+
+    invoke-static {}, Lorg/magnetflow/app/RetryPlan;->attemptId()I''', '''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->resetForNewTask()V
+
+    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$1;->this$0:Lorg/magnetflow/app/ui/DownloadService;
+
+    iget-object v1, p0, Lorg/magnetflow/app/ui/DownloadService$1;->val$magnet:Ljava/lang/String;
+
+    iget-object v2, p0, Lorg/magnetflow/app/ui/DownloadService$1;->val$name:Ljava/lang/String;
+
+    invoke-static {v0, v1, v2}, Lorg/magnetflow/app/RetryWatch;->start(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V
+
+    invoke-static {}, Lorg/magnetflow/app/RetryPlan;->attemptId()I''')
+open(p, 'w').write(s)
+p = 'smali/classes/org/magnetflow/app/ui/MainActivity$5.smali'
+s = open(p).read()
+old = '''    invoke-static {v0}, Lorg/magnetflow/app/LiveTask;->start(Ljava/lang/String;)V'''
+assert old in s
+s = s.replace(old, old + '''
+
+    invoke-static {v0}, Lorg/magnetflow/app/SubmitLog;->onRouteThread(Ljava/lang/String;)V''', 1)
+old2 = '''    :catchall_0
+    move-exception v0'''
+s = s.replace(old2, old2 + '''
+
+    invoke-static {v0}, Lorg/magnetflow/app/SubmitLog;->onThrowable(Ljava/lang/Throwable;)V''', 1)
+old3 = '''    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    .line 222'''
+assert old3 in s
+s = s.replace(old3, '''    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+
+    const-string v2, "force"
+
+    const/4 v3, 0x1
+
+    invoke-virtual {v1, v2, v3}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Z)Landroid/content/Intent;
+
+    .line 222''', 1)
+open(p, 'w').write(s)
+p = 'smali/classes/org/magnetflow/app/ui/DownloadService$2.smali'
+s = open(p).read()
+old4='''.method public onProgress(JJD)V
+    .locals 9
+
+    invoke-static {}, Lorg/magnetflow/app/LiveTask;->gate()V'''
+new4='''.method public onProgress(JJD)V
+    .locals 9
+
+    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$2;->val$line:Ljava/lang/String;
+
+    sget-object v1, Lorg/magnetflow/app/RetryPlan;->current:Ljava/lang/String;
+
+    if-eqz v0, :guard_ok
+
+    if-nez v1, :guard_ok
+
+    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v2
+
+    if-eqz v2, :guard_ok
+
+    return-void
+
+    :guard_ok
+    invoke-static {}, Lorg/magnetflow/app/LiveTask;->gate()V'''
+assert old4 in s
+s=s.replace(old4,new4,1)
+open(p,'w').write(s)
+p = 'smali/classes/org/magnetflow/app/ui/DownloadService.smali'
+s = open(p).read()
+oldA = '''    if-eqz p2, :cond_0
+
+    sget-object p2, Lorg/magnetflow/app/RetryPlan;->current:Ljava/lang/String;'''
+newA = '''    goto :cond_0
+
+    sget-object p2, Lorg/magnetflow/app/RetryPlan;->current:Ljava/lang/String;'''
+assert oldA in s
+s = s.replace(oldA, newA, 1)
+oldB = '''    :cond_9
+    if-nez p1, :cond_a
+
+    const-string p1, "\\u4e0b\\u8f7d\\u5931\\u8d25"'''
+newB = '''    :cond_9
+    if-nez p1, :cond_a
+
+    const-string v0, "DlSvc"
+    invoke-static {v0, p2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+
+    const-string p1, "\\u4e0b\\u8f7d\\u5931\\u8d25"'''
+assert oldB in s, 'B anchor not found'
+s = s.replace(oldB, newB, 1)
+open(p,'w').write(s)
+p = 'smali/classes/org/magnetflow/app/ui/DownloadService$1.smali'
+ss = open(p).read()
+_a = '    invoke-static {v4}, Lorg/magnetflow/app/RetryPlan;->logInitialLine(Ljava/lang/String;)V'
+if ss.count(_a) == 1 and 'RetryPlan;->setCurrent(Ljava/lang/String;)V' not in ss.split(_a)[0][-200:]:
+    ss = ss.replace(_a, '    invoke-static {v4}, Lorg/magnetflow/app/RetryPlan;->setCurrent(Ljava/lang/String;)V\n\n' + _a, 1)
+_b = '    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->logInitialLine(Ljava/lang/String;)V'
+_j = ss.rfind(_b)
+if _j > 0:
+    ss = ss[:_j] + '    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->setCurrent(Ljava/lang/String;)V\n\n' + ss[_j:]
+open(p, 'w').write(ss)
+print('patches ok')
+EOF
+cd /root/build
+java -jar APKEditor.jar b -i apke$T -o mg$T.apk 2>&1 | tail -1
+/usr/lib/android-sdk/build-tools/debian/zipalign -f 4 mg$T.apk mg$T-aligned.apk
+java -jar bt/android-14/lib/apksigner.jar sign --ks ks.jks --ks-pass pass:android --key-pass pass:android --ks-key-alias android --out mg$T-final.apk mg$T-aligned.apk 2>&1 | tail -1
+cp mg$T-final.apk /sdcard/Download/MagnetFlow.apk
+ash "cp /sdcard/Download/MagnetFlow.apk /data/local/tmp/mg$T.apk && pm install -r -d /data/local/tmp/mg$T.apk 2>&1 | tail -1"
