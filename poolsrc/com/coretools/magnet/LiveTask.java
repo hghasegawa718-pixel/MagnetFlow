@@ -335,6 +335,25 @@ public final class LiveTask {
         // 必须在这里补上，否则 saveLive() 会把 live.json 的 magnet 写成空 → 下一次被杀就恢复不了。
         if (n != null && n.startsWith("magnet:")) sMagnet = n;
         android.util.Log.i("LiveTask", "start(" + n + ") called from " + Thread.currentThread().getName());
+        // 进程被杀后重来：从 live.json 接上上次的 done/total，别一进来就显示 0 /「准备中」
+        long prevDone = 0, prevTotal = 0;
+        try {
+            if (appCtx != null) {
+                java.io.File lf = new java.io.File(appCtx.getFilesDir(), "live.json");
+                if (lf.exists()) {
+                    byte[] bb = new byte[(int) Math.min(lf.length(), 64 * 1024)];
+                    java.io.FileInputStream in = new java.io.FileInputStream(lf);
+                    int off = 0, rn;
+                    while (off < bb.length && (rn = in.read(bb, off, bb.length - off)) > 0) off += rn;
+                    in.close();
+                    org.json.JSONObject oo = new org.json.JSONObject(new String(bb, 0, off, "UTF-8"));
+                    if (n != null && n.equals(oo.optString("magnet", ""))) {
+                        prevDone = oo.optLong("done", 0);
+                        prevTotal = oo.optLong("total", 0);
+                    }
+                }
+            }
+        } catch (Throwable ignore) { }
         // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务
         finish();
         finished = false;
@@ -342,9 +361,9 @@ public final class LiveTask {
         cancel = false;
         paused = false;
         name = shortOf(n);
-        stage = "准备中";
-        done = 0;
-        total = 0;
+        stage = prevDone > 0 ? "恢复上次进度 · 续传中…" : "准备中";
+        done = prevDone;
+        total = prevTotal;
         rate = 0;
         running = true;
         // 纯 BT / p2sp / webseed 这些线路本身没有文件名，

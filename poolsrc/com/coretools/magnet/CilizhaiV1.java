@@ -300,10 +300,17 @@ public final class CilizhaiV1 {
                 Log.w(TAG, "[cilizhai-v1] 探测直链长度失败，沿用 " + size);
             }
 
+            boolean mypik = url.indexOf("mypikpak.com") > 0;
             if (highRes) {
                 xor1 = true;
                 bigBlock = true;
                 Log.i(TAG, "[cilizhai-v1] high_res 路径：xor1=true bigBlock=true host="
+                        + hostOf(url));
+            } else if (mypik) {
+                // zhangfei_download action=download 给的是 mypikpak CDN 直链（同样支持 Range）
+                // 之前只按 qiankun6 判 highRes，mypikpak 直链就掉进 4KB 小块 × 4 线程 → 龟速
+                bigBlock = true;
+                Log.i(TAG, "[cilizhai-v1] mypikpak 直链：bigBlock=true（不 xor1）host="
                         + hostOf(url));
             }
 
