@@ -342,6 +342,18 @@ public final class CilizhaiV1 {
             }
 
             boolean mypik = url.indexOf("mypikpak.com") > 0;
+            // ?q= 代理直链（http://43.248.x.x:13000?q=xxx）：一直按 4KB 块跑 → 十几 K/s。
+            // 先探一块 1MB：能给整块就按大块跑（快很多），只能给几千字节就继续 4KB。
+            boolean bigQ = false;
+            if (url.indexOf("?q=") > 0) {
+                try {
+                    byte[] one = getRange(url, proxyOf(engine), 0, 1024 * 1024 - 1, cookie);
+                    bigQ = one != null && one.length >= 1024 * 1024;
+                    Log.i(TAG, "[cilizhai-v1] ?q= 直链大块试探: "
+                            + (bigQ ? "支持 1MB，按大块跑" : "不吃大块，保持 4KB"));
+                    SubmitLog.log("cilizhai qproxy bigblock=" + bigQ);
+                } catch (Throwable ignore) { }
+            }
             if (highRes) {
                 xor1 = true;
                 bigBlock = true;
@@ -353,6 +365,9 @@ public final class CilizhaiV1 {
                 bigBlock = true;
                 Log.i(TAG, "[cilizhai-v1] mypikpak 直链：bigBlock=true（不 xor1）host="
                         + hostOf(url));
+            } else if (bigQ) {
+                bigBlock = true;
+                Log.i(TAG, "[cilizhai-v1] ?q= 直链：bigBlock=true（不 xor1）host=" + hostOf(url));
             }
 
             // 磁力宅的 body 走的是 amon 本地代理 XOR1 混淆（逐字节 ^1）。
