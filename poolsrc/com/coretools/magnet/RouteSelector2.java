@@ -171,13 +171,13 @@ public final class RouteSelector2 {
             boolean af = com.coretools.magnet.RouteStats.recentFail(a.line);
             boolean bf = com.coretools.magnet.RouteStats.recentFail(b.line);
             if (af != bf) return af ? 1 : -1;
-            // ② 历史实测吞吐（真实下载统计）：比「提交耗时」更贴近速度
-            if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
-            // ③ 试提交：云盘线路无直链，提交越快代表该线路对这个种子越热（仅作次要参考）
+            // ② 试提交：云盘线路无直链，提交越快代表该线路对这个种子越热（仅作次要参考）
+            // 注意：不再用历史吞吐排前面——历史速度不是这条磁力这次的速度，
+            // 之前 cilizhai 靠 0.82MB/s 的旧成绩把本轮没测到字节的它排到第一，实测就十几K/s。
             boolean at = a.trialMs >= 0, bt = b.trialMs >= 0;
             if (at != bt) return at ? -1 : 1;              // 试过的排在没试的前面
             if (at && a.trialMs != b.trialMs) return a.trialMs < b.trialMs ? -1 : 1;
-            // ③ 历史真实吞吐兜底
+            // ③ 历史吞吐只在最后兜底（不再当“速度”看）
             if (a.histBps != b.histBps) return a.histBps > b.histBps ? -1 : 1;
             // ④ 历史成功率兜底
             if (a.histOk != b.histOk) return a.histOk > b.histOk ? -1 : 1;
@@ -518,7 +518,8 @@ public final class RouteSelector2 {
             StringBuilder note = new StringBuilder(cap.note == null ? "" : cap.note);
             if (noteAlive) note.append("；该种子在 pikpak 已完成过（可直接复用）");
             if (!c.verified) note.append("；未针对种子验证（账号有效≠能下）");
-            if (c.histBps > 0) note.append("；历史 ").append(String.format("%.2fMB/s", c.histBps / 1048576.0));
+            // 历史吞吐不再写进 note：那是旧任务的中位速度，不是这条磁力这次的速度，
+            // 写上去会被当成“实测有速度”。本轮没测到就老实不写。
             if (effSize <= 0 && cap.maxFree > 0) {
                 // 红队指出的致命点：大小未知就跳过容量 = 规则②失效。
                 // 这里不再静默放行，而是标记 unknownSize，排序时压到「容量已验证」的后面。
@@ -636,7 +637,7 @@ public final class RouteSelector2 {
                 java.lang.reflect.Field fhb = o.getClass().getDeclaredField("histBps");
                 fhb.setAccessible(true);
                 long hbpsV = ((Long) fhb.get(o)).longValue();
-                Log.i(TAG, "cand " + lineV + " bps=" + bpsV + " histOk=" + hokV + " histBps=" + hbpsV);
+                Log.i(TAG, "cand " + lineV + " bps=" + bpsV);
             } catch (Throwable ignore) { }
         }
         Collections.sort(live, CMP);
