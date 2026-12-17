@@ -32,37 +32,70 @@ public final class MagnetPreview {
 
     public static void start(final Context ctx, final String magnetOrHash, final Listener l) {
         SubmitLog.log("MagnetPreview.start " + SubmitLog.shortOf(magnetOrHash));
-        new Thread(new Runnable() {
-            public void run() {
-                // 路 1：HTTP 缓存站 .torrent（秒级；itorrents 对冷门/死种也有缓存）
-                String hex0 = hexOfStatic(magnetOrHash);
-                if (hex0 != null) {
-                    try {
-                        java.util.List<Item> fs = TorrentCache.listFiles(hex0, true);
-                        if (fs != null && !fs.isEmpty()) {
-                            Log.i(TAG, "HTTP 缓存站秒出 " + fs.size() + " 个文件");
-                            SubmitLog.log("preview path1 itorrents hit n=" + fs.size());
-                            l.onFiles(fs);
-                            return;
-                        }
-                    } catch (Throwable ignore) { }
-                }
-                // 路 2：迅雷云端解析（几秒，走云端索引不碰 DHT）
-                try {
-                    java.util.List<Item> fs = com.coretools.magnet.line.XunleiEngine
-                            .magnetFiles(ctx, magnetOrHash);
-                    if (fs != null && !fs.isEmpty()) {
-                        Log.i(TAG, "迅雷云端解析出 " + fs.size() + " 个文件");
-                    SubmitLog.log("preview path2 xunlei hit n=" + fs.size());
-                        l.onFiles(fs);
-                        return;
-                    }
-                } catch (Throwable ignore) { }
-                // 路 3：DHT 兜底（慢，前两路都失败才走）
-                SubmitLog.log("preview path3 dht");
-                dhtRun(ctx, magnetOrHash, l);
+        final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Listener once = new Listener() {
+            public void onStage(String s) {
+                if (!done.get()) { try { l.onStage(s); } catch (Throwable ignore) { } }
             }
-        }, "mg-preview").start();
+            public void onFiles(java.util.List<Item> f) {
+                if (done.compareAndSet(false, true)) {
+                    SubmitLog.log("preview first-win n=" + (f == null ? -1 : f.size()));
+                    try { l.onFiles(f); } catch (Throwable ignore) { } }
+            }
+            public void onError(String e) {
+                if (done.compareAndSet(false, true)) {
+                    try { l.onError(e); } catch (Throwable ignore) { } }
+            }
+        };
+        final String hex0 = hexOfStatic(magnetOrHash);
+        // 三路并行竞速：HTTP 缓存站 / 迅雷云解析 / DHT（以前串行，最坏要 18s+ 才轮到 DHT）
+        if (hex0 != null) {
+            new Thread(new Runnable() { public void run() {
+                try {
+                    java.util.List<Item> fs = TorrentCache.listFiles(hex0, true);
+                    if (fs != null && !fs.isEmpty()) {
+                        Log.i(TAG, "HTTP 缓存站秒出 " + fs.size() + " 个文件");
+                        SubmitLog.log("preview path1 itorrents hit n=" + fs.size());
+                        once.onFiles(fs);
+                    } else SubmitLog.log("preview path1 miss");
+                } catch (Throwable ignore) { }
+            }}, "pv-cache").start();
+        }
+        new Thread(new Runnable() { public void run() {
+            try {
+                java.util.List<Item> fs = com.coretools.magnet.line.XunleiEngine
+                        .magnetFiles(ctx, magnetOrHash);
+                if (fs != null && !fs.isEmpty()) {
+                    Log.i(TAG, "迅雷云端解析出 " + fs.size() + " 个文件");
+                    SubmitLog.log("preview path2 xunlei hit n=" + fs.size());
+                    once.onFiles(fs);
+                } else SubmitLog.log("preview path2 miss");
+            } catch (Throwable ignore) { }
+        }}, "pv-xunlei").start();
+        // 路 4：PikPak 云端解析（纯 HTTP；DHT/UDP 被网络掐掉时的兜底）
+        new Thread(new Runnable() { public void run() {
+            try { Thread.sleep(4000); } catch (Throwable ignore) { }
+            if (done.get()) return;
+            try {
+                PikpakPick.resolve(ctx, magnetOrHash, new PikpakPick.Listener() {
+                    public void onStage(String s) { once.onStage(s); }
+                    public void onFiles(java.util.List<PikpakPick.Item> fs) {
+                        if (fs == null || fs.isEmpty()) return;
+                        java.util.ArrayList<Item> out = new java.util.ArrayList<Item>();
+                        for (PikpakPick.Item it : fs) {
+                            Item m = new Item();
+                            m.path = it.name;
+                            m.size = it.size;
+                            out.add(m);
+                        }
+                        SubmitLog.log("preview path4 pikpak hit n=" + out.size());
+                        once.onFiles(out);
+                    }
+                    public void onError(String e) { SubmitLog.log("preview path4 pikpak miss " + e); }
+                });
+            } catch (Throwable ignore) { }
+        }}, "pv-pikpak").start();
+        dhtRun(ctx, magnetOrHash, once);
     }
 
     /** 只算 infohash（40 位 hex），失败返回 null。 */
@@ -119,7 +152,7 @@ public final class MagnetPreview {
                             java.util.concurrent.Future<Object> f = one.submit(new java.util.concurrent.Callable<Object>() {
                                 public Object call() throws Exception { return stM.invoke(sess, hex); }
                             });
-                            st = f.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                            st = f.get(2, java.util.concurrent.TimeUnit.SECONDS);
                         } catch (java.util.concurrent.TimeoutException te) {
                             Log.i(TAG, "status() 超时（第 " + rounds + " 次），继续等");
                             l.onStage("等 torrent handle 注册… " + ((System.currentTimeMillis() - t0) / 1000) + "s");
@@ -141,7 +174,7 @@ public final class MagnetPreview {
                         if (gotMeta) break;
                         l.onStage((st == null ? "handle 还没注册… " : "正在从 DHT 抓元数据… ")
                                 + ((System.currentTimeMillis() - t0) / 1000) + "s");
-                        Thread.sleep(2000);
+                        Thread.sleep(1000);
                     }
                     try { one.shutdownNow(); } catch (Throwable ignore) { }
                     if (!hasMeta) { l.onError("90 秒没拿到元数据：已自动补公共 HTTP tracker 仍无响应，通常是 tracker 暂时挂了或这个种子没人做种。稍后重试，或换带 tr=http 的磁力"); return; }

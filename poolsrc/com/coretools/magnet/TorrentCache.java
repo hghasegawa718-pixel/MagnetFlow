@@ -27,8 +27,8 @@ public final class TorrentCache {
 
     // 原来 6s+10s × 2 个缓存站 = 32 秒都卡在这里，期间用户的「取消」完全无人查看，
     // 表现就是点了取消没反应。压到 2.5s+4s，并在请求间检查取消。
-    private static final int CONNECT_TIMEOUT = 6000;
-    private static final int READ_TIMEOUT = 10000;
+    private static final int CONNECT_TIMEOUT = 2500;
+    private static final int READ_TIMEOUT = 4000;
 
     /**
      * 尝试用缓存站拿到的 .torrent 直接把任务加进 session。

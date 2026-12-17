@@ -46,7 +46,20 @@ public final class BtTune {
             setSafe(pack, setInt, ist, "upload_rate_limit", 1048576);
             setSafe(pack, setInt, ist, "torrent_connect_boost", 50);
             setSafe(pack, setInt, ist, "peer_connect_timeout", 5);
-            setSafe(pack, setInt, ist, "dht_upload_rate_limit", 16384);
+            setSafe(pack, setInt, ist, "dht_upload_rate_limit", 65536);
+            // DHT 一定要开；bootstrap 用 IP 兜底（域名解析在 libtorrent 里不总是可靠）
+            setSafe(pack, setBool, bst, "enable_dht", true);
+            try {
+                java.lang.reflect.Method setStr = spc.getMethod("setString", int.class, String.class);
+                Class<?> sst = Class.forName("org.libtorrent4j.swig.settings_pack$string_types");
+                setSafe(pack, setStr, sst, "dht_bootstrap_nodes",
+                        "52.72.45.48:6881,52.72.53.129:6881,212.129.33.59:6881,87.98.162.88:6881,"
+                                + "185.157.221.247:25401,54.156.25.148:6881,162.159.200.1:6881,"
+                                + "162.159.200.123:6881,dht.libtorrent.org:25401,router.bittorrent.com:6881,"
+                                + "router.utorrent.com:6881,dht.transmissionbt.com:6881");
+            } catch (Throwable t) {
+                Log.w(TAG, "skip dht_bootstrap_nodes: " + t.getClass().getSimpleName());
+            }
             setSafe(pack, setInt, ist, "num_optimistic_unchoke_slots", 8);
             setSafe(pack, setBool, bst, "allow_multiple_connections_per_ip", true);
             // 磁盘 IO 线程数（手机 8 核，默认 4 → 8，flash 写入更并行）
