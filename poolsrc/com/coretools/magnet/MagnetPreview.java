@@ -153,7 +153,7 @@ public final class MagnetPreview {
                     java.util.concurrent.ExecutorService one =
                             java.util.concurrent.Executors.newSingleThreadExecutor();
                     int rounds = 0;
-                    while (System.currentTimeMillis() - t0 < 90000L) {
+                    while (System.currentTimeMillis() - t0 < 30000L) {
                         rounds++;
                         final Method stM = status;
                         final Object sess = session;
@@ -187,7 +187,7 @@ public final class MagnetPreview {
                         Thread.sleep(1000);
                     }
                     try { one.shutdownNow(); } catch (Throwable ignore) { }
-                    if (!hasMeta) { l.onError("90 秒没拿到元数据：已自动补公共 HTTP tracker 仍无响应，通常是 tracker 暂时挂了或这个种子没人做种。稍后重试，或换带 tr=http 的磁力"); return; }
+                    if (!hasMeta) { l.onError("30 秒没拿到元数据：已自动补公共 HTTP tracker 仍无响应，通常是 tracker 暂时挂了或这个种子没人做种。稍后重试，或换带 tr=http 的磁力"); return; }
 
                     List<Item> files = new ArrayList<Item>();
                     String why = "";

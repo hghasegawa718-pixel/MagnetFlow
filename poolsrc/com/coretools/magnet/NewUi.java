@@ -1501,7 +1501,7 @@ public final class NewUi {
         try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
         final AlertDialog wait = new AlertDialog.Builder(act)
                 .setTitle("正在抓种子元数据")
-                .setMessage("通过 DHT/peer 获取文件列表，通常 10~60 秒…")
+                .setMessage("通过 DHT/peer 获取文件列表，通常 10~30 秒…")
                 .setCancelable(true).create();
         wait.show();
         wait.setCanceledOnTouchOutside(true);
@@ -1550,7 +1550,7 @@ public final class NewUi {
     private static void previewAgain(final Activity act, final String magnet) {
         final AlertDialog wait = new AlertDialog.Builder(act)
                 .setTitle("正在重试抓元数据")
-                .setMessage("通常 10~60 秒…")
+                .setMessage("通常 10~30 秒…")
                 .setCancelable(true).create();
         wait.show();
         wait.setCanceledOnTouchOutside(true);
