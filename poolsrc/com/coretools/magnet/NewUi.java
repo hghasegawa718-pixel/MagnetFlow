@@ -2982,6 +2982,32 @@ public final class NewUi {
                     dp(c, 290), dp(c, 290));
             lp.gravity = Gravity.CENTER;
             addView(radar, lp);
+        
+            // 退出按钮：不想下了就点它，直接停掉当前任务并收起雷达
+            TextView quit = label(c, "退出", 13, 0xFFFFFFFF, Typeface.BOLD);
+            quit.setGravity(Gravity.CENTER);
+            quit.setPadding(dp(c, 26), dp(c, 10), dp(c, 26), dp(c, 10));
+            quit.setBackground(round(0xFFB3261E, 22, 0));
+            quit.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    try {
+                        LiveTask.requestCancel();
+                        HttpAbort.abortAll();
+                        new java.io.File(c.getFilesDir(), "ctl_cancel").createNewFile();
+                        new java.io.File(c.getFilesDir(), "nextline.txt").delete();
+                        RetryPlan.clearPending();
+                        TaskStore.clearRunning(c);
+                    } catch (Throwable ignore) { }
+                    try { if (sRefresh != null) sRefresh.run(); } catch (Throwable ignore) { }
+                    try { Toast.makeText(c, "已退出", Toast.LENGTH_SHORT).show(); } catch (Throwable ignore) { }
+                    hide();
+                }
+            });
+            FrameLayout.LayoutParams qlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            qlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            qlp.bottomMargin = dp(c, 80);
+            addView(quit, qlp);
         }
 
         void show() {
