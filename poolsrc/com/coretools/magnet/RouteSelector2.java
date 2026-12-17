@@ -633,7 +633,7 @@ public final class RouteSelector2 {
         for (int i = 0; i < live.size(); i++) {
             Cand c = live.get(i);
             String note = c.note;
-            if (allZero && i == 0) note = note + "；全部无实测吞吐，按历史吞吐/试提交回退";
+            if (allZero && i == 0) note = note + "；全部无实测吞吐，按试提交/探测延迟回退";
 
             JSONObject k = new JSONObject();
             k.put("line", c.line);
