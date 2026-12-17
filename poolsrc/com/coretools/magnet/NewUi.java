@@ -3098,7 +3098,8 @@ public final class NewUi {
             final String line = LiveTask.lineOrLast();
             final long now = System.currentTimeMillis();
 
-            // 换线检测 → 流光动画（不再重新弹出遮罩；遮罩只在提交时弹出、选路完成后收起）
+            // 换线检测 → 流光动画。遮罩可能已经收起（选路完成→等落盘→到点隐藏），
+            // 换线时必须重新弹出来，否则用户只看到任务卡变了、看不到换线动画。
             if (line.length() > 0 && lastLine.length() > 0 && !line.equals(lastLine)
                     && switchP >= 1f) {
                 switchFrom = idxOf(lastLine);
@@ -3106,19 +3107,28 @@ public final class NewUi {
                 if (switchFrom >= 0 && switchTo >= 0) {
                     switchP = 0f;
                     switchShownAt = now;
+                    pickShownAt = 0;
+                    if (autoShow != null) { try { autoShow.run(); } catch (Throwable ignore) { } }
                 }
             }
             if (line.length() > 0) lastLine = line;
 
             boolean pickStage = "pick".equals(hudStage) && pickedName.length() > 0;
             boolean landed = LiveTask.running && (LiveTask.done > 0 || LiveTask.rate > 0);
+            boolean switchedFromPick = pickStage && line.length() > 0 && !line.equals(pickedName);
             if (pickStage && !landed) {
                 pickShownAt = 0;
-                phase = "选路完成 · 选中 " + pickedName + " · 等首次落盘…";
-                sub = "还没出现实际下载字节，雷达不收起";
+                if (switchedFromPick) {
+                    phase = "换线 → " + line + "（" + pickedName + " 没速度/判死） · 等首次落盘…";
+                    sub = "已自动换线，继续等字节落盘";
+                } else {
+                    phase = "选路完成 · 选中 " + pickedName + " · 等首次落盘…";
+                    sub = "还没出现实际下载字节，雷达不收起";
+                }
             } else if (pickStage) {
                 if (pickShownAt == 0) pickShownAt = now;
-                phase = "选路完成 · 选中 " + pickedName + (LiveTask.running ? " · 下载中" : " · 完成");
+                phase = (switchedFromPick ? "换线 → " + line : "选路完成 · 选中 " + pickedName)
+                        + (LiveTask.running ? " · 下载中" : " · 完成");
                 StringBuilder sb = new StringBuilder();
                 if (LiveTask.running && LiveTask.total > 0) {
                     sb.append(LiveTask.done * 100 / LiveTask.total).append("% · ")
