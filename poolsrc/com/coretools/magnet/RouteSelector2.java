@@ -57,6 +57,7 @@ public final class RouteSelector2 {
     /** 按磁力 hash 绑定的候选顺序：多任务并发时不会互相串。 */
     private static final java.util.Map<String, String[]> RANKED =
             new java.util.concurrent.ConcurrentHashMap<String, String[]>();
+    private static volatile android.content.Context sCtx;
     private static final long MB = 1024L * 1024L;
     /** 并行测速窗口：统一读 2 秒。 */
     private static final int READ_MS = 5000;
@@ -373,6 +374,7 @@ public final class RouteSelector2 {
      *         picked（最快线路名，没有候选时 "none"）、elapsed_ms
      */
     public static JSONObject decide(Context ctx, String magnet, long size, List<?> probes) throws Exception {
+        if (ctx != null) sCtx = ctx;
         try { com.coretools.magnet.RouteStats.loadRecentFails(ctx); } catch (Throwable ignore) { }
 
         long t0 = System.currentTimeMillis();
@@ -698,7 +700,22 @@ public final class RouteSelector2 {
             lastRanked = arr;
             try {
                 String h = PikpakPick.hexOf(magnet);
-                if (h.length() == 40) RANKED.put(h, arr);
+                if (h.length() == 40) {
+                    RANKED.put(h, arr);
+                    // 进程重启 RANKED 会丢 → 早先的 dropped 线路会被当候选再试一遍。
+                    // 把“选路保留顺序”按磁力 hash 存一份，换线/恢复都只在这个顺序里换。
+                    try {
+                        if (sCtx != null) {
+                            StringBuilder sb = new StringBuilder();
+                            for (int k = 0; k < arr.length; k++) {
+                                if (k > 0) sb.append(',');
+                                sb.append(arr[k]);
+                            }
+                            sCtx.getSharedPreferences("routeorder", Context.MODE_PRIVATE)
+                                    .edit().putString(h, sb.toString()).apply();
+                        }
+                    } catch (Throwable ignore) { }
+                }
             } catch (Throwable ignore) { }
         } catch (Throwable ignore) { }
         writeHud(ctx, "pick", all, live, dropArr, t0, picked);
@@ -1012,11 +1029,8 @@ public final class RouteSelector2 {
         String cached = csvOf(magnet);
         if (cached == null || cached.length() == 0) return FULL_ORDER;
         StringBuilder sb = new StringBuilder(cached);
-        for (String line : new String[]{"webseed", "p2sp", "bt"}) {
-            if (("," + cached + ",").indexOf("," + line + ",") < 0) {
-                sb.append(',').append(line);
-            }
-        }
+        // 不再把选路已丢弃的 webseed/p2sp/bt 追加回候选：它们要么无源（webseed 404 / p2sp 无镜像），
+        // 要么容量不够（seedr 2GB 上限丢掉的），捡回来只会白跑一轮。真没候选时 csvOf 已兜底 FULL_ORDER。
         // 正在跑的那条线必须在候选里：重排/重算后排名表可能没有它，
         // RetryPlan.next() 找不到就 return null，换线链会断（实测 candidates 没 pikpak）。
         String cur = RetryPlan.current;
@@ -1045,6 +1059,15 @@ public final class RouteSelector2 {
                 }
                 return sb.toString();
             }
+            try {
+                android.content.Context c = sCtx != null ? sCtx
+                        : com.coretools.magnet.LiveTask.appCtx;
+                if (c != null && h != null && h.length() == 40) {
+                    String saved = c.getSharedPreferences("routeorder", Context.MODE_PRIVATE)
+                            .getString(h, "");
+                    if (saved != null && saved.length() > 0) return saved;
+                }
+            } catch (Throwable ignore) { }
         } catch (Throwable ignore) { }
         return rankedCsv();
     }

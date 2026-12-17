@@ -245,7 +245,13 @@ public final class CilizhaiV1 {
             // 免费号的 action=play 会被 E_PLAY_LIMITATION_REACHED 拦住，
             // 但 action=download 不受限次，而且直接返回内层 mypikpak 直链
             // （没有 ?q= 外层代理，省掉一次解码）。
-            String url = tryDownloadAction(token, fid);
+            String url = takeProbed(btih);
+            if (url != null) {
+                SubmitLog.log("cilizhai reuse probed url len=" + url.length());
+                Log.i(TAG, "[cilizhai-v1] 复用选路测速那条直链");
+            } else {
+                url = tryDownloadAction(token, fid);
+            }
             Log.i(TAG, "[cilizhai-v1] download action -> "
                     + (url == null ? "未命中" : ("命中 len=" + url.length())));
             SubmitLog.log("cilizhai download action url=" + (url == null ? "null" : ("len=" + url.length())));
@@ -1541,6 +1547,30 @@ public final class CilizhaiV1 {
     };
     private static volatile String bestHost;
     private static volatile long bestHostAt;
+
+    /** 选路测速时拿到的那条直链：下载开跑优先复用，别重新调 tryDownloadAction 再抽一条。 */
+    private static volatile String probeBtih;
+    private static volatile String probeUrl;
+    private static volatile long probeAt;
+
+    public static void rememberProbe(String btih, long fid, String url) {
+        if (btih != null && btih.length() == 40 && url != null && url.length() > 20) {
+            probeBtih = btih; probeUrl = url; probeAt = System.currentTimeMillis();
+        }
+    }
+
+    private static String takeProbed(String btih) {
+        try {
+            if (btih != null && btih.equalsIgnoreCase(probeBtih) && probeUrl != null
+                    && probeUrl.length() > 20
+                    && System.currentTimeMillis() - probeAt < 10 * 60_000L) {
+                String u = probeUrl;
+                probeUrl = null;   // 一次性
+                return u;
+            }
+        } catch (Throwable ignore) { }
+        return null;
+    }
 
     /** 把 URL 的 host 换成指定节点，其它部分（path/query）原样保留。 */
     private static String withHost(String url, String host) {

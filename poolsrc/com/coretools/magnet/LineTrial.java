@@ -898,6 +898,7 @@ final class LineTrial {
                         }
                         long bps = url != null && url.length() > 10 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
+                            try { com.coretools.magnet.CilizhaiV1.rememberProbe(btih, fid, url); } catch (Throwable ignore) { }
                             sLastBps.put("cilizhai", bps);
                             RouteStats.record(ctx, "cilizhai", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "cilizhai speed bps=" + bps);
