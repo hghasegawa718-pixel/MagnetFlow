@@ -204,6 +204,29 @@ final class TorboxHttpReg {
      * 成功会把新 token 写回 map（调用方负责持久化），返回 true。
      * access_token 有效期只有 1 小时，PoolMaint 每个 tick 都要走这里续期。
      */
+    /** refresh_token 也不行时，用 email+password 重新登录（supabase password grant）。 */
+    public static boolean relogin(Map<String, String> a) {
+        String em = a == null ? null : a.get("email");
+        String pw = a == null ? null : a.get("password");
+        if (em == null || em.length() < 5 || pw == null || pw.length() < 6) return false;
+        try {
+            Map<String, String> hdr = new HashMap<String, String>();
+            hdr.put("apikey", SUPABASE_ANON);
+            hdr.put("Content-Type", "application/json");
+            String resp = postBody("https://db.torbox.app/auth/v1/token?grant_type=password",
+                    new JSONObject().put("email", em).put("password", pw).toString(), hdr);
+            JSONObject j = new JSONObject(resp);
+            String nat = j.optString("access_token", "");
+            if (nat == null || nat.length() < 20) return false;
+            a.put("access_token", nat);
+            String nrt = j.optString("refresh_token", "");
+            if (nrt != null && nrt.length() > 20) a.put("refresh_token", nrt);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static boolean refresh(Map<String, String> a) {
         String rt = a == null ? null : a.get("refresh_token");
         if (rt == null || rt.length() < 10) return false;

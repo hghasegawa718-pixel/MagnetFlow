@@ -170,7 +170,8 @@ public final class PoolMaint {
     }
 
     private static void doLine(Context ctx, String line, boolean refill) {
-        List<Map<String, String>> pool = load(ctx, line);
+        List<Map<String, String>> all = load(ctx, line);
+        List<Map<String, String>> pool = new ArrayList<Map<String, String>>(all);
         java.util.Set<String> deny = denyLoad(ctx, line);
         int before = pool.size();
         List<Map<String, String>> live = new ArrayList<Map<String, String>>();
@@ -181,7 +182,41 @@ public final class PoolMaint {
             live.add(a);
         }
         pool = live;
-        log("--- " + line + " pool=" + before + " denied=" + (before - pool.size()) + " check=" + pool.size());
+        // 被 denylist 的号别永久沉底：pikpak/torbox 有密码就每轮试着重登 2 个，救回来放回池子
+        int revived = 0;
+        if (("pikpak".equals(line) || "torbox".equals(line)) && before > pool.size()) {
+            for (Map<String, String> a : all) {
+                if (revived >= 4) break;
+                String rk = String.valueOf(a.get("email"));
+                if (!deny.contains(rk)) continue;
+                String rpwd = String.valueOf(a.get("password"));
+                if (rpwd == null || rpwd.length() < 6) continue;
+                boolean got = false;
+                try {
+                    if ("pikpak".equals(line)) {
+                        JSONObject sj = pkSigninPwd(rk, rpwd);
+                        if (sj != null && sj.optString("access_token", "").length() > 20) {
+                            saveTokens(ctx, "pikpak", rk, sj);
+                            got = true;
+                        }
+                    } else {
+                        if (com.coretools.magnet.TorboxHttpReg.relogin(a)) {
+                            TokenStore.save(ctx, "torbox", rk,
+                                    a.get("access_token"), a.get("refresh_token"));
+                            got = true;
+                        }
+                    }
+                } catch (Throwable ignore) { }
+                if (got) {
+                    denyRemove(ctx, line, rk);
+                    pool.add(a);
+                    revived++;
+                    log("  revive+ " + mask(rk));
+                }
+            }
+        }
+        log("--- " + line + " pool=" + before + " denied=" + (before - pool.size() - revived)
+                + " revived=" + revived + " check=" + pool.size());
         if (pool.isEmpty()) {
             if (refill) {
                 int need = target(line);
@@ -1152,6 +1187,33 @@ public final class PoolMaint {
             fo.close();
             log("  deny+: " + mask(email));
         } catch (Throwable t) { log("  deny err " + root(t)); }
+    }
+
+    /** 重登成功：把号从 denylist 里摘掉，让它重新参与体检。 */
+    private static void denyRemove(Context ctx, String line, String email) {
+        try {
+            if (email == null || email.length() < 5) return;
+            File f = denyFile(ctx, line);
+            if (!f.exists()) return;
+            List<String> keep = new ArrayList<String>();
+            boolean hit = false;
+            for (String ln : readLines(f)) {
+                if (ln == null) continue;
+                String k = ln;
+                int tab = k.indexOf('\t');
+                if (tab > 0) k = k.substring(0, tab);
+                if (k.trim().equals(email)) { hit = true; continue; }
+                if (ln.trim().length() > 0) keep.add(ln);
+            }
+            if (!hit) return;
+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+            FileOutputStream fo = new FileOutputStream(tmp, false);
+            for (String v : keep) fo.write((v + "\n").getBytes("UTF-8"));
+            fo.flush();
+            fo.close();
+            if (!tmp.renameTo(f)) { tmp.delete(); }
+            log("  deny-: " + mask(email));
+        } catch (Throwable t) { log("  denyRemove err " + root(t)); }
     }
 
     private static void prune(Context ctx, String line, List<Map<String, String>> dead) {
