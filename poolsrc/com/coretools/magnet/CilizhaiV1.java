@@ -274,7 +274,8 @@ public final class CilizhaiV1 {
                 Log.w(TAG, "[cilizhai-v1] 原片直链未命中，不下载预览");
                 return false;
             }
-            boolean highRes = url.indexOf("qiankun6.com") > 0;
+            boolean highRes = url.indexOf("qiankun6.com") > 0
+                    || (lastHighResUrl != null && lastHighResUrl.equals(url));
             String cookie = null;
             boolean xor1 = false;
             boolean bigBlock = false;
@@ -291,7 +292,10 @@ public final class CilizhaiV1 {
             // 抓包（2026-12-13）：官方下载走 cilizhai-changxian-b.qiankun6.com，
             // 同一 path 给 2,079,213,852（原片）；而我们拿到的是 a1-b01 的 30MB。
             // 逐 host 探 Content-Range，取最大的（原片）。
+            // 只有「拿不到长度」或「像低清版(real 明显小于种子)」才值得去逐 host 探；
+            // 正常 high_res（real==size）跳过：之前 8 个 host 全 0 时白等 40 秒才开始下载。
             try {
+                if (real <= 0 || (size > 0 && real < size * 9 / 10)) {
                 String bestU = url; long bestL = real;
                 for (String hh : HOST_POOL) {
                     String hu = withHost(url, hh);
@@ -300,6 +304,7 @@ public final class CilizhaiV1 {
                     if (hl > bestL) { bestL = hl; bestU = hu; }
                 }
                 if (bestL > real) { url = bestU; real = bestL; }
+                }
             } catch (Throwable ignore) { }
             if (real > 0 && size > 0 && real < size * 9 / 10) {
                 // 种子真实大小以多线路/元数据为准（BBB 实测原片 276,134,947，torbox 真下完）
@@ -1557,6 +1562,9 @@ public final class CilizhaiV1 {
             "cilizhai-a1-b02.qiankun6.com",
             "cilizhai-a1-b03.qiankun6.com",
     };
+    /** 上一次 high_res 接口原样返回的 URL：host 可能是 IP（不是 qiankun6.com），
+     *  靠这个标记照样走大块 + xor1，别又掉回 4KB 小块。 */
+    private static volatile String lastHighResUrl;
     private static volatile String bestHost;
     private static volatile long bestHostAt;
 
@@ -1659,7 +1667,8 @@ public final class CilizhaiV1 {
                     + " host=" + hostOf(u));
             Log.i(TAG, "[cilizhai-v1] high_res filesize=" + fs
                     + " host=" + hostOf(u));
-            return u.replace("\\/", "/");
+            lastHighResUrl = u.replace("\\/", "/");
+            return lastHighResUrl;
         } catch (Throwable t) {
             Log.w(TAG, "[cilizhai-v1] highResUri " + t);
             return null;
