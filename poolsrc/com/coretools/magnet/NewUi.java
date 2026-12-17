@@ -272,6 +272,12 @@ public final class NewUi {
             mirrorLog(act);
             watchPendingMagnet(act);
             askNotifyPermission(act);
+            UI_H.postDelayed(new Runnable() {
+                public void run() { try { maybeOnboard(act); } catch (Throwable ignore) { } }
+            }, 700L);
+            UI_H.postDelayed(new Runnable() {
+                public void run() { try { checkCilizhaiToken(act); } catch (Throwable ignore) { } }
+            }, 1800L);
         } catch (Throwable t) {
             try {
                 StringBuilder sb = new StringBuilder(String.valueOf(t.getMessage())).append('\n');
@@ -2512,6 +2518,118 @@ public final class NewUi {
 
 
     // ======================= 设置 =======================
+
+    /** 首次进入引导：提示用自己手机号注册磁力宅免费号并去登录（只弹一次，登录过自动跳过）。 */
+    private static void maybeOnboard(final Activity act) {
+        try {
+            android.content.SharedPreferences sp = act.getSharedPreferences("ui", Context.MODE_PRIVATE);
+            if (sp.getBoolean("onboard_done", false)) return;
+            try {
+                java.io.File f = new java.io.File(act.getFilesDir(), "accounts/cilizhai_accounts.jsonl");
+                if (f.exists() && f.length() > 20) {
+                    sp.edit().putBoolean("onboard_done", true).apply();
+                    return;
+                }
+            } catch (Throwable ignore) { }
+            sp.edit().putBoolean("onboard_done", true).apply();
+
+            LinearLayout col = new LinearLayout(act);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(act, 22), dp(act, 20), dp(act, 22), dp(act, 8));
+            col.addView(label(act, "先登录磁力宅", 20, INK, Typeface.BOLD));
+            col.addView(spacer(act, 10));
+            TextView m1 = label(act, "用你自己的手机号注册一个免费账号登录即可（免费号就够用，不用充值）。",
+                    14, INK, Typeface.NORMAL);
+            m1.setLineSpacing(dp(act, 3), 1f);
+            col.addView(m1);
+            col.addView(spacer(act, 8));
+            TextView m2 = label(act, "磁力宅是磁流的云端转存线路，登录之后这条线路才能用；不登录也能用其它线路。",
+                    12, INK2, Typeface.NORMAL);
+            m2.setLineSpacing(dp(act, 2), 1f);
+            col.addView(m2);
+
+            final AlertDialog dlg = new AlertDialog.Builder(act)
+                    .setView(col)
+                    .setPositiveButton("去磁力宅登录", new android.content.DialogInterface.OnClickListener() {
+                        public void onClick(android.content.DialogInterface d, int w) {
+                            try {
+                                android.content.Intent it = new android.content.Intent();
+                                it.setClassName(act, "com.coretools.magnet.CilizhaiLoginActivity");
+                                act.startActivity(it);
+                            } catch (Throwable t) { toast(act, "打不开登录页: " + t); }
+                        }
+                    })
+                    .setNegativeButton("以后再说", null)
+                    .create();
+            dlg.show();
+            try {
+                android.view.Window w = dlg.getWindow();
+                if (w != null) w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+            } catch (Throwable ignore) { }
+        } catch (Throwable ignore) { }
+    }
+
+    /** 磁力宅 token 失效检测：失效就在软件里直接弹窗，点一下去重新登录（半小时最多弹一次）。 */
+    private static void checkCilizhaiToken(final Activity act) {
+        try {
+            final android.content.SharedPreferences sp = act.getSharedPreferences("ui", Context.MODE_PRIVATE);
+            if (System.currentTimeMillis() - sp.getLong("clz_prompt_at", 0L) < 30 * 60 * 1000L) return;
+            sp.edit().putLong("clz_prompt_at", System.currentTimeMillis()).apply();
+            new Thread(new Runnable() {
+                public void run() {
+                    boolean bad = false;
+                    try {
+                        java.io.File f = new java.io.File(act.getFilesDir(), "accounts/cilizhai_accounts.jsonl");
+                        String tok = "";
+                        if (f.exists()) {
+                            java.io.BufferedReader br = new java.io.BufferedReader(
+                                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+                            String ln;
+                            while ((ln = br.readLine()) != null) {
+                                if (ln.trim().length() == 0) continue;
+                                String t = new org.json.JSONObject(ln).optString("token", "");
+                                if (t.length() > 8) { tok = t; break; }
+                            }
+                            br.close();
+                        }
+                        if (tok.length() < 8) {
+                            bad = true;
+                        } else {
+                            Class<?> c = Class.forName("com.coretools.magnet.line.CilizhaiEngine");
+                            Object eng = c.getConstructor(java.net.Proxy.class).newInstance(new Object[]{null});
+                            java.util.Map<String, String> cred = new java.util.LinkedHashMap<String, String>();
+                            cred.put("token", tok);
+                            c.getMethod("setCredential", java.util.Map.class).invoke(eng, cred);
+                            Object p = c.getMethod("probe", String.class).invoke(eng, new Object[]{null});
+                            String d = String.valueOf(p.getClass().getField("detail").get(p));
+                            bad = !(d.contains("有效") || d.contains("空间"));
+                        }
+                    } catch (Throwable ignore) { }
+                    if (!bad) return;
+                    act.runOnUiThread(new Runnable() {
+                        public void run() {
+                            try {
+                                new AlertDialog.Builder(act)
+                                        .setTitle("磁力宅登录已失效")
+                                        .setMessage("磁力宅 token 失效了，需要重新登录。\n用自己手机号注册/登录一个免费号即可，登录后磁力宅线路会自动恢复。")
+                                        .setPositiveButton("重新登录", new android.content.DialogInterface.OnClickListener() {
+                                            public void onClick(android.content.DialogInterface d, int w) {
+                                                try {
+                                                    android.content.Intent it = new android.content.Intent();
+                                                    it.setClassName(act, "com.coretools.magnet.CilizhaiLoginActivity");
+                                                    act.startActivity(it);
+                                                } catch (Throwable t) { toast(act, "打不开登录页: " + t); }
+                                            }
+                                        })
+                                        .setNegativeButton("稍后", null)
+                                        .show();
+                            } catch (Throwable ignore) { }
+                        }
+                    });
+                }
+            }, "clz-token-check").start();
+        } catch (Throwable ignore) { }
+    }
 
     private static void openSettings(final Activity act) {
         final Context c = act.getApplicationContext();
