@@ -195,6 +195,14 @@ public final class RetryWatch {
                             return;
                         }
                         long waited = System.currentTimeMillis() - lineStart;
+                        // 幽灵看门狗：下载已经结束（LiveTask.running=false）且这轮没有新的成功/失败，
+                        // 说明上次的任务早没了，别再空转（实测看到 waited=3764155ms 还在 running）
+                        if (!LiveTask.running && RetryPlan.lastSuccessAt <= lineStart
+                                && RetryPlan.lastFailAt <= baseline) {
+                            android.util.Log.i(TAG, "ghost watch: not running, exit waited=" + waited);
+                            done(key);
+                            return;
+                        }
                         // 成功信号优先于一切：下完了就别再判超时、更别重下
                         if (RetryPlan.lastSuccessAt > lineStart) {
                             Log.i(TAG, "success detected, stop watch");
