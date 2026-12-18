@@ -1303,15 +1303,24 @@ public final class PoolMaint {
             }
         }
         if (line.equals("pikpak")) {
-            if (HeadlessFlow.sRunning) { log("  refill pikpak: busy"); return false; }
-            log("  refill pikpak: HeadlessFlow");
-            HeadlessFlow.start(ctx);
-            try {
-                HeadlessFlow.sDone.await(8, java.util.concurrent.TimeUnit.MINUTES);
-            } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            boolean got = HeadlessFlow.sAccessToken != null && HeadlessFlow.sAccessToken.length() > 20;
-            log("  refill pikpak: " + (got ? "OK " + mask(HeadlessFlow.sEmail) : "FAIL " + HeadlessFlow.sError));
-            return got;
+            // 额度用完 → 体检把号算不可用 → usable<target 会走到这里补号。
+            // HeadlessFlow 偶尔第一跑 "captcha/init no url"（网络抖动/captcha 未就绪）就失败，
+            // 之前一次失败就放弃、这轮不补了；改成同轮重试一次。
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                if (HeadlessFlow.sRunning) { log("  refill pikpak: busy"); return false; }
+                log("  refill pikpak: HeadlessFlow attempt=" + attempt);
+                HeadlessFlow.start(ctx);
+                try {
+                    HeadlessFlow.sDone.await(8, java.util.concurrent.TimeUnit.MINUTES);
+                } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                boolean got = HeadlessFlow.sAccessToken != null && HeadlessFlow.sAccessToken.length() > 20;
+                log("  refill pikpak: " + (got ? "OK " + mask(HeadlessFlow.sEmail) : "FAIL " + HeadlessFlow.sError));
+                if (got) return true;
+                if (attempt < 2) {
+                    try { Thread.sleep(8000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return false; }
+                }
+            }
+            return false;
         }
         if (line.equals("seedr")) {
             long nd = ctx.getSharedPreferences("poolmaint", 0).getLong("sd_next", 0);
