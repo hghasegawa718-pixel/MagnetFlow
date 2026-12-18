@@ -123,8 +123,15 @@ public final class PikpakEngineV2 implements LineEngine {
                 if (p >= 1 && p <= out[0].size()) chosen.add(out[0].get(p - 1));
             }
             if (chosen.isEmpty()) {
-                l.onError("pikpak: 选中文件不在种子内");
-                return false;
+                // 选中的索引是按「预览列表」来的（那是迅雷/其他线路给的 4 个文件），
+                // pikpak 云端复用时列表可能只有 1 个文件（顺序/条数不同）→ 索引越界。
+                // 这种情况下退回到取最大文件，别直接判失败。
+                PikpakPick.Item pick = out[0].get(0);
+                for (PikpakPick.Item it : out[0]) {
+                    if (it.size > pick.size) pick = it;
+                }
+                Log.w(TAG, "[pikpak-v2] 选中索引越界（preview 列表和云端列表不同），回退取最大文件 " + pick.name);
+                chosen.add(pick);
             }
         }
         for (PikpakPick.Item it : chosen) {
