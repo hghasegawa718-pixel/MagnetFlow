@@ -928,6 +928,7 @@ final class LineTrial {
                         }
                     } catch (Throwable t0) { SubmitLog.log("terabox speed quick ex " + t0); }
                     // C324：status=5 异步中要等几分钟，300s 前不下结论（90s 太短，会误判）
+                    // 但 8 个号各等 300s 会把选路拖 40 分钟：第 1 个号（旧号）等 300s，其余 30s。
                     try {
                         Class.forName("com.coretools.magnet.line.TeraboxEngine")
                                 .getField("SHORT_TIMEOUT_MS").setLong(null, 300000L);
@@ -935,6 +936,10 @@ final class LineTrial {
                     // 账号轮换：第一个号的今日离线配额用完（status=1 一直不走到 5），逐个号试
                     for (int ci = 0; ci < tbPool.size(); ci++) {
                         try {
+                            try {
+                                Class.forName("com.coretools.magnet.line.TeraboxEngine")
+                                        .getField("SHORT_TIMEOUT_MS").setLong(null, ci == 0 ? 300000L : 30000L);
+                            } catch (Throwable ignore) { }
                             apply.invoke(engine, ci);
                             files = (java.util.List<?>) mres.invoke(engine, magnet);
                             SubmitLog.log("terabox resolve acct=" + ci + " n=" + (files == null ? -1 : files.size()));
@@ -990,11 +995,28 @@ final class LineTrial {
                     }
                     SubmitLog.log("terabox resolve n=" + (files == null ? -1 : files.size()));
                     if (files != null && !files.isEmpty()) {
+                        // 取最大的那个文件（files.get(0) 可能是 140 字节的 .srt，rangeSpeed 的
+                        // 256KB 门槛会直接判 0 → “no link/no data”）。按 size 选最大。
                         Object f = files.get(0);
+                        long bestSz = -1;
+                        for (Object fo : files) {
+                            try {
+                                java.lang.reflect.Field fs0 = fo.getClass().getDeclaredField("size");
+                                fs0.setAccessible(true);
+                                long sz = fs0.getLong(fo);
+                                if (sz > bestSz) { bestSz = sz; f = fo; }
+                            } catch (Throwable ignore) { }
+                        }
                         java.lang.reflect.Field fd = f.getClass().getDeclaredField("dlink");
                         fd.setAccessible(true);
                         String dlink = (String) fd.get(f);
-                        long bps = dlink != null && dlink.length() > 10 ? rangeSpeed(dlink) : 0L;
+                        String nd3 = "";
+                        try {
+                            java.lang.reflect.Field fn3 = c.getDeclaredField("ndus");
+                            fn3.setAccessible(true);
+                            nd3 = String.valueOf(fn3.get(engine));
+                        } catch (Throwable ignore) { }
+                        long bps = dlink != null && dlink.length() > 10 ? rangeSpeedTbx(dlink, nd3) : 0L;
                         if (bps > 0) {
                             sLastBps.put("terabox", bps);
                             RouteStats.record(ctx, "terabox", bps, 1000L, true);
