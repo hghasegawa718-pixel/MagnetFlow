@@ -3175,13 +3175,14 @@ public final class NewUi {
                     dp(c, 290), dp(c, 290));
             lp.gravity = Gravity.CENTER;
             addView(radar, lp);
-            // 点雷达/空白处即可收起遮罩（不用中断任务）；不然探测过程会一直挂到 5 分钟自动隐藏
+            // ★ 不再“点遮罩/雷达就收起”：雷达阶段误触后面的遮罩会把界面关掉但任务没取消，
+            // 用户以为退出了。现在只有下面那个「退出」按钮才会收起/取消；点空白什么都不做。
             setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { hide(); }
+                public void onClick(View v) { /* 探测阶段误触遮罩不退出 */ }
             });
             radar.setClickable(true);
             radar.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) { hide(); }
+                public void onClick(View v) { /* 点雷达不收 */ }
             });
         
             // 退出按钮：不想下了就点它，直接停掉当前任务并收起雷达
@@ -3212,6 +3213,7 @@ public final class NewUi {
         }
 
         void show() {
+            try { bringToFront(); setElevation(999f); } catch (Throwable ignore) { }
             if (getVisibility() != View.VISIBLE) {
                 setVisibility(View.VISIBLE);
                 setAlpha(0f);
@@ -3691,12 +3693,12 @@ public final class NewUi {
             p.setTypeface(Typeface.DEFAULT_BOLD);
             p.setTextSize(12.5f * d * (getResources().getDisplayMetrics().scaledDensity / d));
             p.setColor(0xFFC9D8F2);
-            c.drawText(phase, cx - p.measureText(phase) / 2, cy + R + 22 * d, p);
+            c.drawText(phase, cx - p.measureText(phase) / 2, cy - R - 18 * d, p);
             if (sub.length() > 0) {
                 p.setTypeface(Typeface.DEFAULT);
                 p.setTextSize(10.5f * d * (getResources().getDisplayMetrics().scaledDensity / d));
                 p.setColor(0xFF8E9AAD);
-                c.drawText(sub, cx - p.measureText(sub) / 2, cy + R + 40 * d, p);
+                c.drawText(sub, cx - p.measureText(sub) / 2, cy - R - 2 * d, p);
             }
             // 圆心呼吸点
             glow.setColor(0x335B9BFF);
