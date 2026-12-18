@@ -985,6 +985,18 @@ public final class PoolMaint {
         Object detail = p.getClass().getField("detail").get(p);
         String d = detail == null ? "" : String.valueOf(detail);
         r.ok = d.contains("有效") || d.contains("空间");
+        // 空间 0MB/Y = 云盘空间满了：token 没坏（别拉黑），但这条线现在没法转存 →
+        // 按 unknown 处理（不计可用 → 触发补号），不然“有效但空间 0”会被当可用。
+        if (r.ok && d.contains("空间 ")) {
+            try {
+                String sp = d.substring(d.indexOf("空间 ") + 3).trim();
+                if (sp.startsWith("0MB") || sp.startsWith("0.0")) {
+                    r.ok = false;
+                    r.unknown = true;
+                    r.note = d + "（空间满，不计可用）";
+                }
+            } catch (Throwable ignore) { }
+        }
         // 关键：探测无响应/网络异常是环境问题，不是 token 坏。
         // 之前一律走 dead 路径 -> denyAdd 拉黑 7 天 + prune 删号。
         if (!r.ok) {
