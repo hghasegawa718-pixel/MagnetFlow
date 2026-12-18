@@ -908,6 +908,7 @@ final class LineTrial {
                 continue;
             }
             Result r = new Result(); long t0 = System.currentTimeMillis();
+            long seedSz = 0;
             try {
                 org.json.JSONObject pre = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
                         "cloud/up_magnet_520", new String[]{"btih", h, "source", ""});
@@ -919,6 +920,7 @@ final class LineTrial {
                 }
                 else if (pre.optString("filename", "").length() > 0 || pre.optLong("filesize", 0) > 0) {
                     r.ok = true;
+                    seedSz = pre.optLong("filesize", 0);
                     // 再验一步：play_video 才暴露 E_OFFLINE_STATUS_PROMPT（冷门未激活，等回源几十小时）
                     try {
                         JSONObject add = com.coretools.magnet.CilizhaiV1.callPublic(toks.get(i),
@@ -945,7 +947,7 @@ final class LineTrial {
                 }
             } catch (Throwable t) { r.kind = "error"; r.reason = String.valueOf(t); }
             if (r.ok) {
-                speedProbeCilizhai(ctx, toks.get(i), h);
+                speedProbeCilizhai(ctx, toks.get(i), h, seedSz);
                 return r;
             }
             last = r;
@@ -968,7 +970,8 @@ final class LineTrial {
     }
 
     /** cilizhai 试提交成功后异步测速：add_magnet_5329 拿 fid → tryDownloadAction/highResUri 直链 → Range 2MB。 */
-    private static void speedProbeCilizhai(final Context ctx, final String tok, final String btih) {
+    private static void speedProbeCilizhai(final Context ctx, final String tok, final String btih,
+            final long seedSize) {
         new Thread(new Runnable() {
             public void run() {
                 sSpeedRunning.add("cilizhai");
@@ -998,6 +1001,12 @@ final class LineTrial {
                                 mp.setAccessible(true);
                                 long len = ((Long) mp.invoke(null, url, null)).longValue();
                                 SubmitLog.log("clz pick probeLen=" + len + " urlLen=" + url.length());
+                                // 实测：某条种子种子 71,797,435 但磁力宅给的直链只有 13,940,698（低清版）
+                                // → 下载阶段会被拒收换线。探测这里也别报速度，不然选路被它骗。
+                                if (seedSize > 0 && len > 0 && len + 1024 < seedSize) {
+                                    SubmitLog.log("clz pick 低清版 len=" + len + " < seed=" + seedSize + " → 不算速度");
+                                    url = "";
+                                }
                             } catch (Throwable t0) { SubmitLog.log("clz pick probeLen ex " + t0); }
                         }
                         long bps = url != null && url.length() > 10 ? rangeSpeed(url) : 0L;
