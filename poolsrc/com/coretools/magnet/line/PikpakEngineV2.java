@@ -202,7 +202,13 @@ public final class PikpakEngineV2 implements LineEngine {
                     LiveTask.setName(nm);
                 } catch (Throwable ignore) { }
             }
-            return fetch(pick, target, l);
+            // ★ target 是 dl-<hash> 目录（DownloadService 传的）；单文件直接 fetch 会 EISDIR。
+            //   落到目录下的 <文件名>。
+            File dest = target;
+            if (dest.isDirectory() || (nm == null || nm.length() == 0)) {
+                dest = new File(target, sanitizeName(nm == null || nm.length() == 0 ? "file" : nm));
+            }
+            return fetch(pick, dest, l);
         }
         // 多文件：target 当目录逐个 fetch
         LiveTask.setName(chosen.size() + " 个文件");

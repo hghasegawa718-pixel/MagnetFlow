@@ -575,7 +575,10 @@ public final class PikpakPick {
      */
     private static List<Item> collect(String tok, String dev, String uid, String rootId) {
         List<Item> out = collectRaw(tok, dev, uid, rootId);
-        int want = Settings.selectedTotal();
+        // 只有本次按名字选了文件（sel_names 非空）才等“列表凑够 sel_total”。
+        // 否则 sel_total 是上一个别的任务的陈旧值（实测 10），而这个种子云端实际只有 4 个文件，
+        // 会永远 “云端列表不全 4/10” 重拉 5 次 → 下载一直 0 B。
+        int want = Settings.selectedNames(null).length() > 0 ? Settings.selectedTotal() : 0;
         int tries = 0;
         while (want > 0 && out.size() < want && tries < 5) {
             tries++;
