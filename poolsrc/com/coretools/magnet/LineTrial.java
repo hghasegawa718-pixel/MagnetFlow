@@ -1288,13 +1288,10 @@ final class LineTrial {
                     } else {
                         android.util.Log.i("LineTrial", "pikpak speed probe: task not complete in 60s");
                     }
-                    // 测完删任务（delete_files=true 释放配额）
-                    String dcap = pc ? PoolMaint.pkCaptchaPc("DELETE:/drive/v1/tasks", dev, uid)
-                            : PkSign.tokenFor("DELETE:/drive/v1/tasks", tok, uid);
-                    Map<String, String> dh = new HashMap<String, String>(hdr);
-                    if (dcap != null) dh.put("X-Captcha-Token", dcap);
-                    pikDelete("https://api-drive.mypikpak.com/drive/v1/tasks?task_ids="
-                            + java.net.URLEncoder.encode(tid, "UTF-8") + "&delete_files=true&client_id=" + cid, dh);
+                    // ★ 测完不再 delete_files=true：那份 COMPLETE 的文件就是测速用的那份，
+                    // 删掉的话实际下载只能重新提交一个新离线任务（实测那条卡 PHASE_TYPE_RUNNING 200s 落不了盘）。
+                    // 保留任务/文件，下载 resolve 直接复用同一个 task/file_id，测速结果才对得上实际下载。
+                    android.util.Log.i("LineTrial", "pikpak speed: keep task " + tid + " for download (no delete)");
                 } catch (Throwable t) {
                     android.util.Log.w("LineTrial", "speedProbePikpak " + t);
                 } finally {
