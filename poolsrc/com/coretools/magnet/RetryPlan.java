@@ -106,6 +106,15 @@ public final class RetryPlan {
             }
         } catch (Throwable ignore) { }
         Log.w(TAG, "ALL LINES EXHAUSTED");
+        // 用户报“选中迅雷卡半天然后任务卡片不见了”：全线路失败后留一张失败卡片，
+        // 别再让任务从列表里凭空消失（LiveTask.finish 会删 live.json）。
+        try {
+            if (ctx != null) {
+                String nm = LiveTask.name;
+                if (nm == null || nm.length() == 0) nm = "磁力任务";
+                TaskStore.addFailed(ctx, "磁力", nm, "9 条线路都没下成（可能死种/无源）");
+            }
+        } catch (Throwable ignore) { }
         // 停掉挂死的服务：否则 running 永远 true，新任务只会进 pending 静默排队
         try {
             if (ctx != null) {

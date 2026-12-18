@@ -3169,7 +3169,7 @@ public final class NewUi {
         private final Runnable sync = new Runnable() {
             public void run() {
                 try {
-                    if (probeBox != null && getVisibility() == View.VISIBLE) {
+                    if (getVisibility() == View.VISIBLE) {
                         if (act != null) {
                             Object tObj = getField(act, "tvLog");
                             if (tObj instanceof String) {
