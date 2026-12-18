@@ -321,6 +321,32 @@ final class LineTrial {
                 } catch (Throwable t) { Log.w(TAG, "seedr login " + t); }
             }
         }
+        if (tok == null) {
+            // 文件里没号（设备上 files/accounts/seedr_accounts.jsonl 不存在）→ 用 CredentialLoader
+            // 的 seedr 池（体检读的就是它）。之前这里直接 return null，seedr 的试提交/测速从没跑过。
+            try {
+                Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
+                java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class)
+                        .invoke(null, ctx);
+                java.util.List<?> sr = pool == null ? null : (java.util.List<?>) pool.get("seedr");
+                if (sr != null && !sr.isEmpty()) {
+                    Object o = sr.get(0);
+                    if (o instanceof java.util.Map) {
+                        java.util.Map<?, ?> mm = (java.util.Map<?, ?>) o;
+                        Object tv = mm.get("token");
+                        if (tv != null && String.valueOf(tv).length() >= 10) tok = String.valueOf(tv);
+                        if (tok == null) {
+                            String em = String.valueOf(mm.get("username"));
+                            String pw = String.valueOf(mm.get("password"));
+                            Class<?> c = Class.forName("com.coretools.magnet.SeedrV1");
+                            java.lang.reflect.Method m = c.getDeclaredMethod("login", String.class, String.class);
+                            m.setAccessible(true);
+                            tok = (String) m.invoke(null, em, pw);
+                        }
+                    }
+                }
+            } catch (Throwable t) { Log.w(TAG, "seedr pool fallback " + t); }
+        }
         if (tok == null) return null;
         Result r = new Result(); long t0 = System.currentTimeMillis();
         String body = "torrent_magnet=" + enc(magnet) + "&folder_id=0";
@@ -347,6 +373,7 @@ final class LineTrial {
         if (r.ok) {
             sTok.put("seedr", tok);
             sTid.put("seedr", id);
+            try { speedProbeSeedr(ctx, tok, magnet, id); } catch (Throwable ignore) { }
         } else {
             if (noSpace) { r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种"; if (tok != null) markCool(ctx, "seedr", tok); }
             else classify(r, resp);
@@ -527,6 +554,7 @@ final class LineTrial {
             if (tid > 0) {
                 sTok.put("torbox", at);
                 sTid.put("torbox", tid);
+                try { speedProbeTorbox(ctx, at, tid); } catch (Throwable ignore) { }
             }
         } else {
             // 服务端说这个 auth_id 没有 settings 行 = 该号废了（不是限流）。
