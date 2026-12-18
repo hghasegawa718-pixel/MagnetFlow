@@ -47,6 +47,22 @@ public final class Settings {
         sp(c).edit().putString("sel_idx", selIdxStatic).apply();
     }
 
+    /** 选中文件的「文件名 + 大小」列表（每行 name\tsize），跨线路按名字匹配用：
+     *  索引是按预览列表存的，云端复用列表的顺序/条数可能不同，索引会错位。 */
+    public static volatile String selNamesStatic = "";
+
+    public static String selectedNames(Context c) {
+        if (c == null) return selNamesStatic;
+        String v = sp(c).getString("sel_names", "");
+        if (v != null && v.length() > 0) selNamesStatic = v;
+        return selNamesStatic == null ? "" : selNamesStatic;
+    }
+
+    public static void setSelectedNames(Context c, String v) {
+        selNamesStatic = v == null ? "" : v;
+        if (c != null) sp(c).edit().putString("sel_names", selNamesStatic).apply();
+    }
+
     public static void setSelectedTotal(Context c, int total) {
         selTotalStatic = total;
         sp(c).edit().putInt("sel_total", total).apply();

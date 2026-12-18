@@ -1803,6 +1803,18 @@ public final class NewUi {
                 dlg.dismiss();
                 Settings.setSelectedIdx(act, sb.toString());
                 Settings.setSelectedTotal(act, n);
+                try {
+                    StringBuilder sn = new StringBuilder();
+                    for (int i = 0; i < n; i++) {
+                        if (!sel[i]) continue;
+                        String pp0 = files.get(i).path;
+                        int sl0 = pp0.lastIndexOf('/');
+                        String nm0 = sl0 >= 0 ? pp0.substring(sl0 + 1) : pp0;
+                        if (sn.length() > 0) sn.append('\n');
+                        sn.append(nm0).append('\t').append(files.get(i).size);
+                    }
+                    Settings.setSelectedNames(act, sn.toString());
+                } catch (Throwable ignore) { }
                 toast(act, "只下选中的 " + on + " 个文件（云端离线）");
                 startMagnet(act, magnet);
             }

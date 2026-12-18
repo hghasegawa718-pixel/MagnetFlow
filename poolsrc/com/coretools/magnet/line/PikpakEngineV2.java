@@ -119,19 +119,34 @@ public final class PikpakEngineV2 implements LineEngine {
             }
             chosen.add(pick);
         } else {
-            for (int p : picks) {
-                if (p >= 1 && p <= out[0].size()) chosen.add(out[0].get(p - 1));
+            // ① 先按“文件名+大小”匹配：索引是按预览列表（其他线路给的）存的，
+            //    云端复用列表的顺序/条数可能不同，拿索引直接取会错位（取到别的文件或越界）。
+            String namesCsv = null;
+            try { namesCsv = Settings.selectedNames(LiveTask.appCtx); } catch (Throwable ignore) { }
+            if (namesCsv != null && namesCsv.length() > 0) {
+                for (String row : namesCsv.split("\n")) {
+                    if (row.length() == 0) continue;
+                    int tab = row.lastIndexOf('\t');
+                    String nm = tab > 0 ? row.substring(0, tab) : row;
+                    long sz = -1;
+                    try { if (tab > 0) sz = Long.parseLong(row.substring(tab + 1)); } catch (Throwable ignore) { }
+                    for (PikpakPick.Item it : out[0]) {
+                        if (it.name == null || !it.name.equals(nm)) continue;
+                        if (sz >= 0 && it.size > 0 && it.size != sz) continue;
+                        if (!chosen.contains(it)) chosen.add(it);
+                        break;
+                    }
+                }
+            }
+            // ② 名字匹配不到再退到索引（文件名被改名等极端情况）
+            if (chosen.isEmpty()) {
+                for (int p : picks) {
+                    if (p >= 1 && p <= out[0].size()) chosen.add(out[0].get(p - 1));
+                }
             }
             if (chosen.isEmpty()) {
-                // 选中的索引是按「预览列表」来的（那是迅雷/其他线路给的 4 个文件），
-                // pikpak 云端复用时列表可能只有 1 个文件（顺序/条数不同）→ 索引越界。
-                // 这种情况下退回到取最大文件，别直接判失败。
-                PikpakPick.Item pick = out[0].get(0);
-                for (PikpakPick.Item it : out[0]) {
-                    if (it.size > pick.size) pick = it;
-                }
-                Log.w(TAG, "[pikpak-v2] 选中索引越界（preview 列表和云端列表不同），回退取最大文件 " + pick.name);
-                chosen.add(pick);
+                l.onError("pikpak: 选中文件不在种子内");
+                return false;
             }
         }
         for (PikpakPick.Item it : chosen) {
