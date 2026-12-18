@@ -551,18 +551,20 @@ public class TeraboxEngine implements LineEngine {
                     android.util.Log.i("CoreTools", "[terabox] 落盘轮询 status=" + status
                             + " 匹配文件=" + matches.size());
                 }
-                // 报告（2026-12-05 已修）的“假完成”判据：新注册号 result=0 + finish_time 有值，
-                // 但云盘里根本没有文件。等再久也没用 → 90s 就断，交给上层换号。
-                if (matches.isEmpty() && System.currentTimeMillis() - tStart > 90000L) {
+                // C324 权威：带 jsToken 时 status=5 是“异步中正常态”，300s 未落盘要如实记录、不妄断。
+                // （之前的 instant/90s 假完成判定已被 C324 删除，这里只记一次观察日志。）
+                if (matches.isEmpty() && System.currentTimeMillis() - tStart > 300000L
+                        && tStart > 0) {
                     try {
                         org.json.JSONObject ti = queryTaskInfo(at, taskIdOrNull(at));
-                        if (ti != null && ti.optInt("result", -1) == 0
-                                && ti.optLong("finish_time", 0) > 0) {
-                            android.util.Log.i("CoreTools",
-                                    "[terabox] 假完成 result=0+finish_time 且无文件 → 换号");
-                            break;
+                        if (ti != null) {
+                            android.util.Log.i("CoreTools", "[terabox] 已等300s未落盘：status="
+                                    + ti.optString("status") + " result=" + ti.optString("result")
+                                    + " fin=" + ti.optString("finished_size") + "/" + ti.optString("file_size")
+                                    + "（如实记录，不妄断）");
                         }
                     } catch (Throwable ignore) { }
+                    tStart = System.currentTimeMillis();   // 每 300s 记一次，不 break
                 }
             }
         }

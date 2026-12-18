@@ -786,10 +786,42 @@ final class LineTrial {
     }
 
     /** TeraBox 试提交：反射复用 TeraboxEngine 的 add_task（/rest/2.0/services/cloud_dl）。 */
+    /** terabox 池：files/accounts/terabox_accounts.jsonl 的 STATE 旧号在前（报告：只有
+     *  有历史落盘记录的号才真的落盘，assets 里的新注册号 status=5/result=0 不落盘），
+     *  再拼 CredentialLoader 的。 */
+    private static java.util.List<Object> teraboxPool(Context ctx) {
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        try {
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "accounts/terabox_accounts.jsonl");
+            if (f.exists()) {
+                java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+                String ln;
+                while ((ln = br.readLine()) != null) {
+                    ln = ln.trim();
+                    if (ln.length() < 2) continue;
+                    try {
+                        org.json.JSONObject o = new org.json.JSONObject(ln);
+                        java.util.Map<String, String> m = new java.util.HashMap<String, String>();
+                        java.util.Iterator<String> it = o.keys();
+                        while (it.hasNext()) { String k = it.next(); m.put(k, String.valueOf(o.opt(k))); }
+                        out.add(m);
+                    } catch (Throwable ignore) { }
+                }
+                br.close();
+            }
+        } catch (Throwable ignore) { }
+        try {
+            Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
+            java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
+            java.util.List<?> p = pool == null ? null : (java.util.List<?>) pool.get("terabox");
+            if (p != null) out.addAll(p);
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
     private static Result terabox(Context ctx, String magnet) throws Exception {
-        Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
-        java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
-        java.util.List<?> tbPool = (java.util.List<?>) pool.get("terabox");
+        java.util.List<?> tbPool = teraboxPool(ctx);
         android.util.Log.i("LineTrial", "terabox trial pool=" + (tbPool == null ? -1 : tbPool.size()));
         if (tbPool == null || tbPool.isEmpty()) return null;
         Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
@@ -850,9 +882,7 @@ final class LineTrial {
                 sSpeedRunning.add("terabox");
                 SubmitLog.log("terabox speed probe start");
                 try {
-                    Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
-                    java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
-                    java.util.List<?> tbPool = (java.util.List<?>) pool.get("terabox");
+                    java.util.List<?> tbPool = teraboxPool(ctx);
                     if (tbPool == null || tbPool.isEmpty()) { SubmitLog.log("terabox speed probe: pool empty"); return; }
                     Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
                     Object engine = c.getConstructor().newInstance();
@@ -862,9 +892,10 @@ final class LineTrial {
                     java.lang.reflect.Method mres = c.getDeclaredMethod("resolve", String.class);
                     mres.setAccessible(true);
                     java.util.List<?> files = null;
+                    // C324：status=5 异步中要等几分钟，300s 前不下结论（90s 太短，会误判）
                     try {
                         Class.forName("com.coretools.magnet.line.TeraboxEngine")
-                                .getField("SHORT_TIMEOUT_MS").setLong(null, 90000L);
+                                .getField("SHORT_TIMEOUT_MS").setLong(null, 300000L);
                     } catch (Throwable ignore) { }
                     // 账号轮换：第一个号的今日离线配额用完（status=1 一直不走到 5），逐个号试
                     for (int ci = 0; ci < tbPool.size(); ci++) {
