@@ -56,6 +56,15 @@ public final class RetryWatch {
             if (!isDataFile(f)) return 0;
             // 只算活跃文件：旧残留/别的写入者不会把死线路喂成"在长"
             if (System.currentTimeMillis() - f.lastModified() > 5 * 60_000L) return 0;
+            // 稀疏/预分配文件（pikpak 这类先 setLength 的）length() 一上来就是全量，
+            // 看 length() 永远不增长 → grew=false → 300 秒 starved 判死，把下得好好的
+            // pikpak 换走（用户实测：pikpak 正常下载中被换成磁力宅）。
+            // 改看实际占用块数（st_blocks*512）才是真实写入量。
+            try {
+                android.system.StructStat st = android.system.Os.stat(f.getAbsolutePath());
+                long blocks = st.st_blocks * 512L;
+                if (blocks > 0) return Math.min(blocks, f.length());
+            } catch (Throwable ignore) { }
             return f.length();
         }
         long n = 0;
