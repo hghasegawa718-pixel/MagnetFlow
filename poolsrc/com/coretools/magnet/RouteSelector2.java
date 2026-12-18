@@ -168,6 +168,11 @@ public final class RouteSelector2 {
             boolean af = com.coretools.magnet.RouteStats.recentFail(a.line);
             boolean bf = com.coretools.magnet.RouteStats.recentFail(b.line);
             if (af != bf) return af ? 1 : -1;
+            // ①c2 无实测吞吐时，别让“试提交快”的迅雷压过云线路：
+            //     迅雷试提交只是 createBtMagnetTask 拿到元数据，同轮实测 bt poll 是 0；
+            //     云线(pikpak/torbox/seedr/terabox/cilizhai)能出直链/秒传，同为零测算时更可能下得动。
+            int kka = kindOf(a.line), kkb = kindOf(b.line);
+            if (kka != kkb) return kka < kkb ? -1 : 1;
             // ② 试提交：云盘线路无直链，提交越快代表该线路对这个种子越热（仅作次要参考）
             // 注意：不再用历史吞吐排前面——历史速度不是这条磁力这次的速度，
             // 之前 cilizhai 靠 0.82MB/s 的旧成绩把本轮没测到字节的它排到第一，实测就十几K/s。
