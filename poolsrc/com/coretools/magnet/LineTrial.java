@@ -985,7 +985,12 @@ final class LineTrial {
             // 迅雷试提交已经真下到字节 → 直接算实测 bps（之前 r.bps 永远 0，排序只能用历史）
             try {
                 long dl = info.mDownloadSize;
-                if (dl > 0) r.bps = dl * 1000L / Math.max(1L, r.ms);
+                long fs = info.mFileSize;
+                // 实测（661MB 的种子）：mFileSize=55095、mDownloadSize=55095 —— 那是下到的
+                // .torrent 元数据字节，不是文件内容。拿它算 bps 会得到一个假的 ~45KB/s，
+                // 排序会把 xunlei 压到最后。只有下载量 > 元数据大小才是真内容吞吐。
+                if (dl > 0 && dl > fs) r.bps = dl * 1000L / Math.max(1L, r.ms);
+                else Log.i("LineTrial", "xunlei trial 只拿到元数据 " + dl + "/" + fs + "，不算实测 bps");
             } catch (Throwable ignore) { }
         }
         else if (err != 0 || st == 3 || st == 4) {
