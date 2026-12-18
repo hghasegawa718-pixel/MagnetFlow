@@ -212,7 +212,8 @@ public final class RouteSelector2 {
             // 已经有实测吞吐的（bt/xunlei/webseed 这类直连线路）不用再试
             if (c.bps > 0) continue;
             LineTrial.Result r = null;
-            try { r = LineTrial.probe(ctx, c.line, magnet); } catch (Throwable ignore) { }
+            try { r = LineTrial.probe(ctx, c.line, magnet); }
+            catch (Throwable t) { android.util.Log.w("RouteSel2", "trial ex " + c.line + ": " + t); }
             if (r == null) continue;   // 该线路没实现试提交，保持原样
             if (!r.ok) {
                 if ("temp".equals(r.kind)) {
