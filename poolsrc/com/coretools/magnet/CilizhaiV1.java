@@ -1296,6 +1296,64 @@ public final class CilizhaiV1 {
             try { if (raf != null) raf.close(); } catch (Throwable ignore) { }
             try { if (sock != null) sock.close(); } catch (Throwable ignore) { }
         }
+        // ★ raw socket 读不到 body（写入 0）时，降级走和探测同一套 HttpURLConnection Range 206。
+        //   实测：探测 3.9MB/s，下载却每块“补齐区间完成 … 写入 0”并不断切 host。
+        if (wrote == 0) {
+            try {
+                wrote = fetchOneRangeHttp(url, target, from, to, proxy, cookie, xor1,
+                        listener, total, counter);
+            } catch (Throwable ignore) { }
+        }
+        return wrote;
+    }
+
+    /** fetchOneRange 的降级实现：标准 HttpURLConnection + Range（和探测的 probeLength 同一路）。 */
+    private static long fetchOneRangeHttp(String url, File target, long from, long to,
+                                         java.net.Proxy proxy, String cookie, boolean xor1,
+                                         com.coretools.magnet.engine.DownloadListener listener,
+                                         long total,
+                                         final java.util.concurrent.atomic.AtomicLong counter) {
+        long wrote = 0;
+        java.net.HttpURLConnection hc = null;
+        java.io.RandomAccessFile raf = null;
+        java.io.InputStream in = null;
+        try {
+            java.net.URL u = new java.net.URL(url);
+            hc = (java.net.HttpURLConnection) (proxy == null ? u.openConnection() : u.openConnection(proxy));
+            hc.setRequestMethod("GET");
+            hc.setRequestProperty("Range", "bytes=" + from + "-" + to);
+            hc.setRequestProperty("User-Agent", UA);
+            hc.setRequestProperty("Accept", "*/*");
+            if (cookie != null && cookie.length() > 0) hc.setRequestProperty("Cookie", cookie);
+            hc.setConnectTimeout(15000);
+            hc.setReadTimeout(30000);
+            int code = hc.getResponseCode();
+            Log.i(TAG, "[cilizhai-v1] http-range 降级 code=" + code + " " + from + "-" + to);
+            if (code != 200 && code != 206) return 0;
+            in = hc.getInputStream();
+            raf = new java.io.RandomAccessFile(target, "rw");
+            byte[] buf = new byte[262144];
+            long pos = from;
+            while (pos <= to) {
+                if (LiveTask.cancelled()) break;
+                int want = (int) Math.min(buf.length, to - pos + 1);
+                int n = in.read(buf, 0, want);
+                if (n <= 0) break;
+                if (xor1) for (int k = 0; k < n; k++) buf[k] ^= 1;
+                raf.seek(pos);
+                raf.write(buf, 0, n);
+                pos += n;
+                wrote += n;
+                if (counter != null) counter.addAndGet(n);
+            }
+            Log.i(TAG, "[cilizhai-v1] http-range 降级完成 " + from + "-" + to + " 写入 " + wrote);
+        } catch (Throwable t) {
+            Log.w(TAG, "[cilizhai-v1] fetchOneRangeHttp " + t);
+        } finally {
+            try { if (raf != null) raf.close(); } catch (Throwable ignore) { }
+            try { if (in != null) in.close(); } catch (Throwable ignore) { }
+            try { if (hc != null) hc.disconnect(); } catch (Throwable ignore) { }
+        }
         return wrote;
     }
 
