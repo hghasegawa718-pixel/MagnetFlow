@@ -444,6 +444,16 @@ public final class RouteSelector2 {
             Cand c = all.get(i);
             JSONObject rec = new JSONObject();
             rec.put("line", c.line);
+            // 云线路的“号池可用数”= 0（全部 denylist / 限流冷却 / 每日次数用完）时，
+            // 这条线现在根本没有可用号：探路→下载必当场失败。直接淘汰，别让它进 kept。
+            if (!"bt".equals(c.line) && !"webseed".equals(c.line) && !"p2sp".equals(c.line)) {
+                int pok = poolOk(ctx, c.line);
+                if (pok == 0) {
+                    rec.put("drop", "无号可用（池内 0 可用）");
+                    dropArr.put(rec);
+                    continue;
+                }
+            }
             if (vHash.length() == 40) {
                 try {
                     if (RouteViolation.isBlocked(ctx, c.line, vHash)) {
@@ -1145,6 +1155,24 @@ public final class RouteSelector2 {
     private static int rankOf(String line) {
         for (int i = 0; i < PRIORITY.length; i++) if (PRIORITY[i].equals(line)) return i;
         return PRIORITY.length;
+    }
+
+    /** 读取 poolstatus.json 里该线路的“可用数”（"ok|target|total|dead" 的第一位）；-1=读不到。 */
+    private static int poolOk(android.content.Context ctx, String line) {
+        try {
+            if (ctx == null) return -1;
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "poolstatus.json");
+            if (!f.exists()) return -1;
+            byte[] b = new byte[(int) Math.min(f.length(), 8192)];
+            java.io.FileInputStream in = new java.io.FileInputStream(f);
+            int off = 0, n;
+            while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+            in.close();
+            org.json.JSONObject j = new org.json.JSONObject(new String(b, 0, off, "UTF-8"));
+            String v = j.optString(line, "");
+            if (v.length() == 0) return -1;
+            return Integer.parseInt(v.split("\\|")[0].trim());
+        } catch (Throwable t) { return -1; }
     }
 
     private static String lineOf(Object p) {
