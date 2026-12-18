@@ -1228,6 +1228,21 @@ public final class PoolMaint {
         return set;
     }
 
+    /** 试提交发现该号已废（如 torbox 返回 "No settings row for this auth_id"）：
+     *  拉黑并删掉这个号，让体检把可用数降下来触发补号。 */
+    public static void dropBadAccount(Context ctx, String line, String email) {
+        if (ctx == null || email == null || email.length() < 3) return;
+        try { denyAdd(ctx, line, email); } catch (Throwable ignore) { }
+        try {
+            java.util.List<Map<String, String>> one = new java.util.ArrayList<Map<String, String>>();
+            Map<String, String> m = new java.util.LinkedHashMap<String, String>();
+            m.put("email", email);
+            one.add(m);
+            prune(ctx, line, one);
+        } catch (Throwable ignore) { }
+        log("  drop bad " + line + " " + mask(email));
+    }
+
     private static void denyAdd(Context ctx, String line, String email) {
         try {
             if (email == null || email.length() < 5) return;

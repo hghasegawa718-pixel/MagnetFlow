@@ -458,6 +458,13 @@ final class LineTrial {
             }
             if (r == null) continue;
             last = r;
+            // torbox 服务端："No settings row for this auth_id" —— 这个号在 torbox 数据里
+            // 没有 settings 行（账号注册不完整/被清了），是废号：拉黑+删掉，让体检补号。
+            if ("badacct".equals(r.kind)) {
+                try { com.coretools.magnet.PoolMaint.dropBadAccount(ctx, "torbox", String.valueOf(a.get("email"))); }
+                catch (Throwable ignore) { }
+                continue;
+            }
             if ("temp".equals(r.kind)) { markCool(ctx, "torbox", at); continue; }   // 换下一个号，别整条线判“无号可用”
             if (r.ok || "dead".equals(r.kind) || "violation".equals(r.kind)
                     || "full".equals(r.kind)) return r;
@@ -522,6 +529,13 @@ final class LineTrial {
                 sTid.put("torbox", tid);
             }
         } else {
+            // 服务端说这个 auth_id 没有 settings 行 = 该号废了（不是限流）。
+            // 之前 classify 把整段截成 60 字，调用方看不到 "No settings row"。
+            if (resp.contains("No settings row for this auth_id")) {
+                r.kind = "badacct";
+                r.reason = "torbox 账号无 settings 行（废号）";
+                return r;
+            }
             classify(r, resp);
         }
         return r;

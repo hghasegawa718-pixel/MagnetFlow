@@ -308,6 +308,50 @@ if o in s0 and 'goto :cond_0' not in s0:
     s0 = s0.replace(o, n, 1)
     open(p, 'w').write(s0)
     print('DownloadService$2 premature-finish disabled')
+p = 'smali/classes/org/magnetflow/app/engine/MagnetRouter.smali'
+s0 = open(p).read()
+o = """    sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/concurrent/TimeUnit;
+
+    const-wide/16 v4, 0x8
+
+    invoke-interface {v2, v4, v5, v3}, Ljava/util/concurrent/Future;->get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"""
+n = """    sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/concurrent/TimeUnit;
+
+    const-wide/16 v4, 0x19
+
+    invoke-interface {v2, v4, v5, v3}, Ljava/util/concurrent/Future;->get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"""
+if o in s0:
+    s0 = s0.replace(o, n, 1)
+    open(p, 'w').write(s0)
+    print('probeAll timeout 8s -> 25s (torbox probe was timing out)')
+p = 'smali/classes/org/magnetflow/app/line/TorboxEngine.smali'
+s0 = open(p).read()
+o = """    .line 128
+    new-instance p1, Lorg/magnetflow/app/model/LineProbe;
+
+    const-string v0, "torbox"
+
+    invoke-direct {p1, v0}, Lorg/magnetflow/app/model/LineProbe;-><init>(Ljava/lang/String;)V
+"""
+n = """    .line 128
+    new-instance p1, Lorg/magnetflow/app/model/LineProbe;
+
+    const-string v0, "torbox"
+
+    invoke-direct {p1, v0}, Lorg/magnetflow/app/model/LineProbe;-><init>(Ljava/lang/String;)V
+
+    # probe 逐号 checkActiveCred(52 个号) 耗时 >25s → probeAll 超时被 timeout-probe 顶掉，
+    # 选路里永远没有 torbox。这里直接 hit=true，让真正的试提交(LineTrial.torbox)去判。
+    const/4 v0, 0x1
+
+    iput-boolean v0, p1, Lorg/magnetflow/app/model/LineProbe;->hit:Z
+
+    return-object p1
+"""
+if o in s0 and 'probe 逐号 checkActiveCred' not in s0:
+    s0 = s0.replace(o, n, 1)
+    open(p, 'w').write(s0)
+    print('TorboxEngine.probe -> instant hit')
 print('patches ok')
 EOF
 cd /root/build
