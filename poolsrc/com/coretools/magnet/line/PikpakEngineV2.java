@@ -123,9 +123,11 @@ public final class PikpakEngineV2 implements LineEngine {
             //    云端复用列表的顺序/条数可能不同，拿索引直接取会错位（取到别的文件或越界）。
             String namesCsv = null;
             try { namesCsv = Settings.selectedNames(LiveTask.appCtx); } catch (Throwable ignore) { }
+            int wantN = 0;
             if (namesCsv != null && namesCsv.length() > 0) {
                 for (String row : namesCsv.split("\n")) {
                     if (row.length() == 0) continue;
+                    wantN++;
                     int tab = row.lastIndexOf('\t');
                     String nm = tab > 0 ? row.substring(0, tab) : row;
                     long sz = -1;
@@ -149,6 +151,14 @@ public final class PikpakEngineV2 implements LineEngine {
                         if (it.size == sz && !chosen.contains(it)) { chosen.add(it); break; }
                     }
                 }
+            }
+            // ①c 选中了 N 个，但云端列表只匹配到其中几个 → 不能静默只下这几个就报完成
+            //（实测：全选 5 个文件，云端列表只有 123.jpg，结果下了 515KB 的 jpg 就“完成”了）。
+            if (wantN > 0 && chosen.size() > 0 && chosen.size() < wantN) {
+                Log.w(TAG, "[pikpak-v2] 云端文件不全：匹配到 " + chosen.size() + "/" + wantN
+                        + "，拒绝只下一部分");
+                l.onError("pikpak: 云端文件不全（" + chosen.size() + "/" + wantN + " 个选中文件）");
+                return false;
             }
             // ② 名字匹配不到再退到索引（文件名被改名等极端情况）
             if (chosen.isEmpty()) {
