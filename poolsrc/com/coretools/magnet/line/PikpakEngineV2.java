@@ -138,6 +138,18 @@ public final class PikpakEngineV2 implements LineEngine {
                     }
                 }
             }
+            // ①b 名字对不上时按“大小”兜底（同一集/同一文件，云端名字可能被改写）
+            if (chosen.isEmpty() && namesCsv != null && namesCsv.length() > 0) {
+                for (String row : namesCsv.split("\n")) {
+                    int tab = row.lastIndexOf('\t');
+                    long sz = -1;
+                    try { if (tab > 0) sz = Long.parseLong(row.substring(tab + 1)); } catch (Throwable ignore) { }
+                    if (sz <= 0) continue;
+                    for (PikpakPick.Item it : out[0]) {
+                        if (it.size == sz && !chosen.contains(it)) { chosen.add(it); break; }
+                    }
+                }
+            }
             // ② 名字匹配不到再退到索引（文件名被改名等极端情况）
             if (chosen.isEmpty()) {
                 for (int p : picks) {
@@ -145,6 +157,13 @@ public final class PikpakEngineV2 implements LineEngine {
                 }
             }
             if (chosen.isEmpty()) {
+                StringBuilder cn = new StringBuilder();
+                for (PikpakPick.Item it : out[0]) {
+                    if (cn.length() > 0) cn.append(" | ");
+                    cn.append(it.name).append("=").append(it.size);
+                }
+                Log.w(TAG, "[pikpak-v2] 选中匹配失败 picks=" + Settings.selIdxStatic
+                        + " selNames=" + namesCsv + " cloud=" + cn);
                 l.onError("pikpak: 选中文件不在种子内");
                 return false;
             }
