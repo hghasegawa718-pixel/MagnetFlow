@@ -383,7 +383,14 @@ public final class CilizhaiLoginActivity extends Activity {
                         }
                         br.close();
                     }
-                    if (!dup) rows.add(o.toString());
+                    // ★ 新登录拿到的 token 放最前面：选路/体检都是按池子顺序用第一个，
+                    //   以前是 append 到末尾 → 先用的永远是最老的那个（早已 E_INVALID_TOKEN）。
+                    if (dup) {
+                        for (int ri = rows.size() - 1; ri >= 0; ri--) {
+                            if (rows.get(ri).contains(token)) rows.remove(ri);
+                        }
+                    }
+                    rows.add(0, o.toString());
                     FileOutputStream fo = new FileOutputStream(acc, false);
                     for (String r : rows) fo.write((r + "\n").getBytes("UTF-8"));
                     fo.flush();
