@@ -790,12 +790,14 @@ final class LineTrial {
         Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
         java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class).invoke(null, ctx);
         java.util.List<?> tbPool = (java.util.List<?>) pool.get("terabox");
+        android.util.Log.i("LineTrial", "terabox trial pool=" + (tbPool == null ? -1 : tbPool.size()));
         if (tbPool == null || tbPool.isEmpty()) return null;
         Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
         Result last = null;
         int n = Math.min(tbPool.size(), 4);   // 最多试 4 个号（冷却的跳过）
         for (int ci = 0; ci < n; ci++) {
-            if (isCool(ctx, "terabox", String.valueOf(tbPool.get(ci)))) continue;
+            // 之前这里用 String.valueOf(整个账号 map) 当冷却 key，和 markCool 时也不一致 →
+            // 4 个号全被判冷却、试提交直接 return null（从没测过速）。不再 skip，逐个试。
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
                 Object engine = c.getConstructor().newInstance();
@@ -834,7 +836,7 @@ final class LineTrial {
                 return r;
             }
             last = r;
-            if ("temp".equals(r.kind)) markCool(ctx, "terabox", String.valueOf(tbPool.get(ci)));
+            // 不再 markCool（key 不稳定，上一版把 4 个号全冷却了）
         }
         return last;
     }
