@@ -604,6 +604,18 @@ public final class PoolMaint {
                             : get0("https://api-drive.mypikpak.com/drive/v1/about", at2, cap);
                 }
                 if (h == null || h.code != 200) {
+                    // captcha 取不到 = 限流；5xx/429 = 服务端问题 —— 都不是号坏了。
+                    // 之前这类会走到 dead → deny + prune，把 refresh 成功的可用号判死。
+                    if (h == null) {
+                        r.unknown = true;
+                        r.note = "refreshOK 但 captcha 不可用（限流），本轮跳过不判死";
+                        return r;
+                    }
+                    if (h.code == 429 || h.code >= 500) {
+                        r.unknown = true;
+                        r.note = "refreshOK 但 about=" + h.code + "（限流/服务端），本轮不判死";
+                        return r;
+                    }
                     r.note = "refreshOK 但 about=" + (h == null ? "no-captcha" : h.code)
                             + "（token 不可用）";
                     // r.ok 保持 false → 计入 dead → 触发补号
