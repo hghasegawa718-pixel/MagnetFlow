@@ -817,10 +817,14 @@ final class LineTrial {
         java.util.List<String> toks = allTokens(ctx, "cilizhai_accounts.jsonl", "token");
         if (toks.isEmpty()) return null;
         Result last = null;
-        for (int i = 0; i < toks.size() && i < 1; i++) {   // 试提交只用 1 个探测号
+        boolean anyCooled = false;
+        // ★ 以前这里 `i < 1` 只用池里第 1 个 token 试提交：那个号早就过期（E_INVALID_TOKEN）时，
+        //   磁力宅就永远被“试提交失败”淘汰，而体检用别的号又报 token 有效。
+        //   现在逐个号试，冷却中的号跳过、失败的换下一个。
+        for (int i = 0; i < toks.size(); i++) {
             if (isCool(ctx, "cilizhai", toks.get(i))) {
-                Result cr = new Result(); cr.kind = "temp"; cr.reason = "探测号冷却中";
-                return cr;
+                anyCooled = true;
+                continue;
             }
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
@@ -850,7 +854,13 @@ final class LineTrial {
                         }
                     } catch (Throwable ignore) { }
                 } else {
-                    classify(r, pre.toString());
+                    String code0 = pre.optString("code", "");
+                    if (code0.contains("E_PARSING_VIDEO_LIST")) {
+                        // 磁力宅还在解析这个种子的视频列表 → 不是死种、也不是 token 过期
+                        r.kind = "temp"; r.reason = "视频列表解析中(稍后再试)";
+                    } else {
+                        classify(r, pre.toString());
+                    }
                 }
             } catch (Throwable t) { r.kind = "error"; r.reason = String.valueOf(t); }
             if (r.ok) {
@@ -859,6 +869,11 @@ final class LineTrial {
             }
             last = r;
             if ("temp".equals(r.kind)) markCool(ctx, "cilizhai", toks.get(i));
+        }
+        if (last == null) {
+            Result cr = new Result(); cr.kind = "temp";
+            cr.reason = anyCooled ? "探测号冷却中" : "无探测号";
+            return cr;
         }
         return last;
     }
