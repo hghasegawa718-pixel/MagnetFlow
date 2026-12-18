@@ -265,6 +265,12 @@ public final class RetryPlan {
         try {
             Log.i(TAG, "next() called currentLine=" + currentLine + " cur=" + current
                     + " switched=" + switched + " max=" + maxSwitch() + " cand=" + cand.length);
+            // 用户要求：线路一旦选定（或续传恢复）后绝不自动换线——下载失败也不换。
+            // 要换线由用户自己取消后重新提交。
+            if (true) {
+                Log.i(TAG, "auto-switch disabled by user, stay on " + currentLine);
+                return null;
+            }
             // 用户取消后绝不再换线：之前取消会被 RetryPlan 当成一次失败，
             // 立刻换下一条线重新 start，界面表现就是"取消后任务又自己回来了"。
             if (LiveTask.cancelled()) {

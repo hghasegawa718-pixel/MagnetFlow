@@ -229,7 +229,11 @@ public final class RetryWatch {
                         } catch (Throwable ignore) { }
                         if (netDown) stuckSince = System.currentTimeMillis();
                         boolean starved = !netDown && (System.currentTimeMillis() - stuckSince) >= starveMs;
-                        boolean timeout = !netDown && !newFail && !grew && (waited >= timeoutOf(running) || starved);
+                        // 用户明确要求：下载途中不自动换线。
+                        // 看门狗原来的「沉默 60s/300s 就 timeout 换线」误伤过正常下载（pikpak 稀疏文件、
+                        // 慢速但仍在写、云端等待回源等），一律不再触发；只记录日志。
+                        // 只有引擎自己返回失败（newFail=true，doDownload 那条）才会换线。
+                        boolean timeout = false;
                         if (grew) Log.i(TAG, "progress, keep waiting");
                         // 下一条 = 当前线路在候选里的后一位（不是数组下标 i）
                         String next = (idx + 1 < lines.length) ? lines[idx + 1] : "";
