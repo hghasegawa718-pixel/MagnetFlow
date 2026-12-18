@@ -1328,12 +1328,8 @@ public final class PoolMaint {
 
     private static boolean refill(Context ctx, String line) {
         if (line.equals("terabox")) {
-            long tbNext = ctx.getSharedPreferences("poolmaint", 0).getLong("tb_next", 0);
-            if (System.currentTimeMillis() < tbNext) {
-                log("  refill terabox: SKIP 今日 IP 已注册过，剩 "
-                        + ((tbNext - System.currentTimeMillis()) / 60000) + "min");
-                return false;
-            }
+            // 用户：App 有补号逻辑，有冷却中的号就立刻补号 → 去掉 tb_next 的“今日 IP 已注册过” SKIP，
+            // 每轮体检照常试（真被 code=24 拒也如实记，不再压到明天）
         }
         if (line.equals("pikpak")) {
             // 用户要求：有冷却中的号就立刻补号，不等 pk_next 冷却（原来的 30 分钟 SKIP 去掉）
