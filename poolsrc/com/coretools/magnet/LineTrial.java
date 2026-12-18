@@ -859,10 +859,28 @@ final class LineTrial {
                     c.getMethod("setCredentialPool", java.util.List.class).invoke(engine, tbPool);
                     java.lang.reflect.Method apply = c.getDeclaredMethod("applyCred", int.class);
                     apply.setAccessible(true);
-                    apply.invoke(engine, 0);
                     java.lang.reflect.Method mres = c.getDeclaredMethod("resolve", String.class);
                     mres.setAccessible(true);
-                    java.util.List<?> files = (java.util.List<?>) mres.invoke(engine, magnet);
+                    java.util.List<?> files = null;
+                    try {
+                        Class.forName("com.coretools.magnet.line.TeraboxEngine")
+                                .getField("SHORT_TIMEOUT_MS").setLong(null, 90000L);
+                    } catch (Throwable ignore) { }
+                    // 账号轮换：第一个号的今日离线配额用完（status=1 一直不走到 5），逐个号试
+                    for (int ci = 0; ci < tbPool.size(); ci++) {
+                        try {
+                            apply.invoke(engine, ci);
+                            files = (java.util.List<?>) mres.invoke(engine, magnet);
+                            SubmitLog.log("terabox resolve acct=" + ci + " n=" + (files == null ? -1 : files.size()));
+                            if (files != null && !files.isEmpty()) break;
+                        } catch (Throwable e) {
+                            SubmitLog.log("terabox resolve acct ex " + ci + " " + e);
+                        }
+                    }
+                    try {
+                        Class.forName("com.coretools.magnet.line.TeraboxEngine")
+                                .getField("SHORT_TIMEOUT_MS").setLong(null, 0L);
+                    } catch (Throwable ignore) { }
                     SubmitLog.log("terabox resolve n=" + (files == null ? -1 : files.size()));
                     if (files != null && !files.isEmpty()) {
                         Object f = files.get(0);

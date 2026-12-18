@@ -66,6 +66,8 @@ public class TeraboxEngine implements LineEngine {
     private static final int READ_TIMEOUT_MS = 25000;
     /** 落盘等待总预算（.py 默认 wait=600s） */
     private static final int POLL_TIMEOUT_MS = 600000;
+    /** >0 时覆盖 resolve 的轮询超时（测速/探针时每个号只等几十秒，4 个号才不会各等 10 分钟）。 */
+    public static volatile long SHORT_TIMEOUT_MS = 0L;
     private static final int POLL_INTERVAL_MS = 5000;
     /** 递归 walk 目录深度上限（防环/防爆栈） */
     private static final int MAX_DEPTH = 8;
@@ -525,7 +527,8 @@ public class TeraboxEngine implements LineEngine {
                     : ("HTTP=" + at.code + " body=" + (at.body == null ? "" : at.body.substring(0, Math.min(200, at.body.length()))))));
 
             // ---- 5) 轮询：以「文件真实出现在网盘」为判据，status 只作诊断不作放弃依据 ----
-            long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS;
+            long deadline = System.currentTimeMillis()
+                    + (SHORT_TIMEOUT_MS > 0 ? SHORT_TIMEOUT_MS : POLL_TIMEOUT_MS);
             String lastStatus = "";
             while (System.currentTimeMillis() < deadline && matches.isEmpty()) {
                 // 取消后必须立刻跳出：原先这里完全不看取消标志，

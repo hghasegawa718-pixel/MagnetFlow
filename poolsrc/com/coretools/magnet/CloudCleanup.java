@@ -188,6 +188,14 @@ public final class CloudCleanup {
 
     // ---------------- terabox ----------------
     private static void terabox(Context ctx) throws Exception {
+        // 试提交/测速还在用云盘里的离线文件：此期间清盘会把刚落的文件删掉 →
+        // speedProbe 的 findMatches 一直=0（实测 purged=4 后 resolve empty）。
+        try {
+            if (com.coretools.magnet.LineTrial.sSpeedRunning.contains("terabox")) {
+                Log.i(TAG, "terabox 测速/试提交进行中，跳过清理");
+                return;
+            }
+        } catch (Throwable ignore) { }
         List<JSONObject> accs = readPool(ctx, "terabox");
         int removed = 0, purged = 0, blocked = 0;
         for (JSONObject a : accs) {
