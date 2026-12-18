@@ -1034,7 +1034,13 @@ public final class PoolMaint {
             r.ok = code == 200 && body != null && body.contains("\"success\":true");
             r.note = "http=" + code + " successFlag=" + r.ok;
             if (!r.ok) {
-                r.unknown = true;   // 不判死
+                // 401/403 = 账号密码/凭证失效，是真死号（要补号）；
+                // 其余（429/网络/滑块）才是不确定，不判死。
+                if (code == 401 || code == 403) {
+                    r.note = "http=" + code + " (账号失效)";
+                } else {
+                    r.unknown = true;
+                }
             } else {
                 // 登录成功顺手清云端旧任务，释放 2GB 配额
                 int freed = sweepSeedrTasks(c);

@@ -235,11 +235,10 @@ public final class RouteSelector2 {
                     rec.put("drop", "试提交失败[" + kindName + "] " + r.reason);
                     dropArr.put(rec);
                 } catch (Throwable ignore) { }
-                if ("dead".equals(r.kind) || "violation".equals(r.kind)
-                        || "full".equals(r.kind) || "auth".equals(r.kind)
-                        || "inactive".equals(r.kind)) {
-                    it.remove();   // 规则①②③ + 账号失效 + 冷门未激活：本轮都下不了，硬排除
-                }
+                // 只要有 !r.ok（非 temp 限流）就淘汰：包括 kind=error（试提交异常/无响应）。
+                // 之前 error 不在这个条件里 → 留在 live/kept 里，等于一条“没验证过/没号可用”的线
+                // 也能被选中，然后下载时失败。用户要求探路→下载必须保证有号可用。
+                it.remove();
             } else {
                 c.verified = true;   // 规则①通过：这个种子在该线路提交成功 = 非死种
                 c.trialMs = r.ms;    // 规则④：提交耗时作速度证据（独立字段，不混 bps）
