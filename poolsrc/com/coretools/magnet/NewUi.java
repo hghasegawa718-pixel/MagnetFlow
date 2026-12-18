@@ -2331,7 +2331,7 @@ public final class NewUi {
             else sb.append("\n上次验证有效：").append(android.text.format.DateFormat.format("MM-dd HH:mm", okAt));
             sb.append("\nToken 只能手动登录网页获取，无法自动续期。");
         }
-        if ("pikpak".equals(line)) sb.append("\n提示：这条线路的出口 IP 被风控，补号经常失败，能用几个算几个。");
+        if ("pikpak".equals(line)) sb.append("\n提示：补号走了网页验证；失败会自动重试，达标（可用≥目标）就不再补。");
         if ("bt".equals(line)) sb.append("\n提示：本地 BT 需要支持 UDP 的 SOCKS5 代理，否则连不上 peer。");
         if ("terabox".equals(line)) sb.append("\n提示：云端按勾选只离线选中文件（selected_idx），清理时会真删。");
         new AlertDialog.Builder(act).setTitle(line).setMessage(sb.toString())
@@ -2514,7 +2514,7 @@ public final class NewUi {
                 + "· 黑名单查看 / 单条清空 / 全部清空：可用\n"
                 + "· 账号池备份 / 恢复（含黑名单、下载记录）：可用\n"
                 + "· 磁力宅 token：需手动登录获取（无法自动续期）\n"
-                + "· pikpak：出口 IP 被风控，补号长期失败，目标已调低\n\n"
+                + "· pikpak：自动补号（失败同轮重试一次）\n\n"
                 + "【其它】\n"
                 + "· 夜间 / 日间 / 跟随系统主题：可用\n"
                 + "· 代理测试 / 一键诊断 / 体检报告 / 体检历史：可用\n"

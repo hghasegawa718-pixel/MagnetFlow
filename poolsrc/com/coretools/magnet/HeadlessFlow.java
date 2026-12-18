@@ -1292,6 +1292,7 @@ try { cdp.close(); } catch (Exception ignored) { }
             mInitToken = j.optString("captcha_token", null);
             L("mInitToken len=" + (mInitToken == null ? -1 : mInitToken.length()));
             String u = j.optString("url", null);
+            if (u == null) L("init no url, body=" + (resp.length() > 300 ? resp.substring(0, 300) : resp));
             if (u != null) {
                 StringBuilder sb2 = new StringBuilder(u);
                 if (u.indexOf("redirect_uri=") < 0) sb2.append("&redirect_uri=xlaccsdk01%3A%2F%2Fxbase.cloud%2Fcallback%3Fstate%3Dharbor");
