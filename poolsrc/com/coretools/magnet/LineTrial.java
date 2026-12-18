@@ -868,7 +868,10 @@ final class LineTrial {
                 return r;
             }
             last = r;
-            if ("temp".equals(r.kind)) markCool(ctx, "cilizhai", toks.get(i));
+            // “视频列表解析中”只是种子还在解析，不是限流 → 不能把 token 冷却 12 小时
+            // （mg146 把它归 temp 后这里 markCool，结果雷达显示磁力宅 0 可用）
+            String rr = r.reason == null ? "" : r.reason;
+            if ("temp".equals(r.kind) && !rr.contains("解析中")) markCool(ctx, "cilizhai", toks.get(i));
         }
         if (last == null) {
             Result cr = new Result(); cr.kind = "temp";
