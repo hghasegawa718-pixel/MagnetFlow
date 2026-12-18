@@ -52,6 +52,8 @@ public final class NewUi {
     private static volatile int sSeg = 0;
     /** 已完成列表的多选模式：长按任意一条进入，选中项按 ts 记 */
     private static volatile boolean sMulti = false;
+    // 手指按在任务条上（按压中）：1 秒一次的列表重建要暂停，否则长按 view 被重建打断 → 有时能触发有时不能
+    private static volatile boolean sHold = false;
     private static int sDoneFullStreak = 0;
     private static final java.util.LinkedHashSet<Long> sPicked = new java.util.LinkedHashSet<Long>();
     /** 全局唯一的刷新循环：每次重建页面必须先把上一条停掉，否则旧循环一直更新已分离的 View */
@@ -523,8 +525,59 @@ public final class NewUi {
         doneScroll.addView(doneCol);
         stage.addView(doneScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // ★ 全局长按监听：列表每秒 refreshDone 重建 view，row 自己的 setOnLongClickListener
+        //   会被那次重建打断 → 有时能触发有时不能。这里在固定容器层按坐标判断：
+        //   按住不动 550ms → 找落在哪条 row（row.setTag(rowTs)）→ 进多选。
+        doneScroll.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            final boolean[] armed = new boolean[]{false};
+            final Runnable fire = new Runnable() {
+                public void run() {
+                    if (!armed[0]) return;
+                    armed[0] = false;
+                    try {
+                        android.view.View hit = findTaggedRow(doneCol, downX, downY);
+                        if (hit != null && hit.getTag() instanceof Long) {
+                            Long t = (Long) hit.getTag();
+                            if (t != null && t > 0) {
+                                sMulti = true;
+                                sPicked.clear();
+                                sPicked.add(t);
+                                if (sRefresh != null) sRefresh.run();
+                            }
+                        }
+                    } catch (Throwable ignore) { }
+                }
+            };
+            public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
+                try {
+                    switch (e.getActionMasked()) {
+                        case android.view.MotionEvent.ACTION_DOWN:
+                            downX = e.getRawX(); downY = e.getRawY(); armed[0] = true;
+                            UI_H.removeCallbacks(fire);
+                            UI_H.postDelayed(fire, 550);
+                            break;
+                        case android.view.MotionEvent.ACTION_MOVE:
+                            if (Math.abs(e.getRawX() - downX) > dp(act, 14)
+                                    || Math.abs(e.getRawY() - downY) > dp(act, 14)) {
+                                armed[0] = false;
+                                UI_H.removeCallbacks(fire);
+                            }
+                            break;
+                        case android.view.MotionEvent.ACTION_UP:
+                        case android.view.MotionEvent.ACTION_CANCEL:
+                            armed[0] = false;
+                            UI_H.removeCallbacks(fire);
+                            break;
+                    }
+                } catch (Throwable ignore) { }
+                return false;   // 滚动/点击仍交给 ScrollView 自己
+            }
+        });
         final Runnable refreshDone = new Runnable() {
             public void run() {
+                // 手指还按着任务条 → 先别重建列表（否则长按的 view 被移除，long click 丢失）
+                if (sHold) { UI_H.postDelayed(this, 300L); return; }
                 // 最强兜底：进度 100% 但引擎不再回调 onDone 的挂死场景，
                 // UI 轮询自己强制收尾（RetryWatch 线程可能已随服务消亡）
                 if (LiveTask.running && LiveTask.done > 0 && LiveTask.total > 0
@@ -826,6 +879,16 @@ public final class NewUi {
                     final String rowNameStr = o.optString("name", "?");
                     final long rowTs = o.optLong("ts", 0);
                     LinearLayout row = new LinearLayout(act);
+                    try { row.setTag(Long.valueOf(rowTs)); } catch (Throwable ignore) { }
+                    row.setOnTouchListener(new View.OnTouchListener() {
+                        public boolean onTouch(View v, android.view.MotionEvent e) {
+                            int a = e.getActionMasked();
+                            if (a == android.view.MotionEvent.ACTION_DOWN) sHold = true;
+                            else if (a == android.view.MotionEvent.ACTION_UP
+                                    || a == android.view.MotionEvent.ACTION_CANCEL) sHold = false;
+                            return false;
+                        }
+                    });
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
                     row.setBackground(round(CARD, 12, LINE));
@@ -2300,6 +2363,26 @@ public final class NewUi {
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".pdf")) return "application/pdf";
         return "*/*";
+    }
+
+    /** 按屏幕坐标找落在哪条任务 row（行在 build 时 setTag(rowTs)）。 */
+    private static android.view.View findTaggedRow(android.view.ViewGroup g, float rawX, float rawY) {
+        int[] loc = new int[2];
+        for (int i = g.getChildCount() - 1; i >= 0; i--) {
+            android.view.View c = g.getChildAt(i);
+            if (c.getVisibility() != android.view.View.VISIBLE) continue;
+            c.getLocationOnScreen(loc);
+            if (rawY >= loc[1] && rawY <= loc[1] + c.getHeight()
+                    && rawX >= loc[0] && rawX <= loc[0] + c.getWidth()) {
+                if (c.getTag() instanceof Long) return c;
+                if (c instanceof android.view.ViewGroup) {
+                    android.view.View deep = findTaggedRow((android.view.ViewGroup) c, rawX, rawY);
+                    if (deep != null) return deep;
+                }
+                return null;
+            }
+        }
+        return null;
     }
 
     /** 把长按监听递归绑到整棵子树（只要按着这一条就能触发，别只认 row 自己那点区域）。 */
