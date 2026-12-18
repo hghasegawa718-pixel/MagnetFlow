@@ -66,6 +66,24 @@ if 'onNewIntent' not in _s:
 """
     _s = _s.replace(_anc, _new + _anc, 1)
     open(p, 'w').write(_s)
+p = 'smali/classes/org/magnetflow/app/ui/MainActivity.smali'
+_s = open(p).read()
+if 'onResume' not in _s:
+    _anc2 = '.method protected onCreate(Landroid/os/Bundle;)V'
+    _new2 = """ .method protected onResume()V
+    .locals 1
+
+    invoke-super {p0}, Landroid/app/Activity;->onResume()V
+
+    invoke-static {p0}, Lorg/magnetflow/app/NewUi;->onResumeRefresh(Landroid/app/Activity;)V
+
+    return-void
+.end method
+
+"""
+    _new2 = _new2.replace(' .method', '.method')
+    _s = _s.replace(_anc2, _new2 + _anc2, 1)
+    open(p, 'w').write(_s)
 p = 'smali/classes/org/magnetflow/app/ui/DownloadService$1.smali'
 s = open(p).read()
 s = s.replace('''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->cancelled()Z
@@ -190,6 +208,86 @@ _j = ss.rfind(_b)
 if _j > 0:
     ss = ss[:_j] + '    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->setCurrent(Ljava/lang/String;)V\n\n' + ss[_j:]
 open(p, 'w').write(ss)
+p = 'smali/classes/org/magnetflow/app/engine/MagnetRouter.smali'
+s0 = open(p).read()
+if '"xunlei"' not in s0:
+    o = '''.method static constructor <clinit>()V
+    .locals 8
+
+    const-string v0, "terabox"
+
+    const-string v1, "p2sp"
+
+    const-string v2, "bt"
+
+    const-string v3, "cilizhai"
+
+    const-string v4, "pikpak"
+
+    const-string v5, "torbox"
+
+    const-string v6, "seedr"
+
+    const-string v7, "webseed"
+
+    .line 21
+    filled-new-array/range {v0 .. v7}, [Ljava/lang/String;'''
+    n = '''.method static constructor <clinit>()V
+    .locals 9
+
+    const-string v0, "terabox"
+
+    const-string v1, "p2sp"
+
+    const-string v2, "bt"
+
+    const-string v3, "cilizhai"
+
+    const-string v4, "pikpak"
+
+    const-string v5, "torbox"
+
+    const-string v6, "seedr"
+
+    const-string v7, "xunlei"
+
+    const-string v8, "webseed"
+
+    .line 21
+    filled-new-array/range {v0 .. v8}, [Ljava/lang/String;'''
+    assert o in s0, 'MagnetRouter clinit anchor not found'
+    s0 = s0.replace(o, n, 1)
+    open(p, 'w').write(s0)
+    print('MagnetRouter +xunlei')
+p = 'smali/classes/org/magnetflow/app/ui/MainActivity.smali'
+s0 = open(p).read()
+if 'XunleiEngine' not in s0:
+    a0 = '    const/16 v2, 0x8\n\n    new-array v3, v2, [Lorg/magnetflow/app/engine/LineEngine;'
+    if a0 in s0:
+        s0 = s0.replace(a0, '    const/16 v2, 0x9\n\n    new-array v3, v2, [Lorg/magnetflow/app/engine/LineEngine;', 1)
+    a1 = '    const/4 v6, 0x7\n\n    aput-object v4, v3, v6\n\n    .line 167'
+    n1 = '    const/4 v6, 0x7\n\n    aput-object v4, v3, v6\n\n    new-instance v4, Lorg/magnetflow/app/line/XunleiEngine;\n\n    invoke-direct {v4}, Lorg/magnetflow/app/line/XunleiEngine;-><init>()V\n\n    const/16 v6, 0x8\n\n    aput-object v4, v3, v6\n\n    .line 167'
+    if a1 in s0:
+        s0 = s0.replace(a1, n1, 1)
+        open(p, 'w').write(s0)
+        print('MainActivity +XunleiEngine')
+
+p = 'smali/classes3/com/coretools/magnet/line/XunleiEngine.smali'
+s0 = open(p).read()
+if 'implements Lorg/magnetflow/app/engine/LineEngine;' not in s0:
+    a0 = '.class public final Lorg/magnetflow/app/line/XunleiEngine;'
+    if a0 in s0:
+        s0 = s0.replace(a0, a0 + '\n.implements Lorg/magnetflow/app/engine/LineEngine;', 1)
+        open(p, 'w').write(s0)
+        print('XunleiEngine implements LineEngine')
+
+p = 'smali/classes/org/magnetflow/app/engine/MagnetRouter.smali'
+s0 = open(p).read()
+a0 = '    const/16 v2, 0x8\n\n    invoke-static {v1, v2}, Ljava/lang/Math;->min(II)I'
+if a0 in s0:
+    s0 = s0.replace(a0, '    const/16 v2, 0x9\n\n    invoke-static {v1, v2}, Ljava/lang/Math;->min(II)I', 1)
+    open(p, 'w').write(s0)
+    print('probeAll cap 9')
 print('patches ok')
 EOF
 cd /root/build

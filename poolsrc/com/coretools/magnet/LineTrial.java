@@ -974,6 +974,12 @@ final class LineTrial {
         }
         try { loader.stopTask(tid); loader.releaseTask(tid); } catch (Throwable ignore) { }
         r.ms = System.currentTimeMillis() - t0;
+        // 实测数据：把迅雷试提交的全部状态打出来（之前只有死/活结论，err/st 语义无从查起）
+        try {
+            Log.i("LineTrial", "xunlei trial report st=" + st + " err=" + err
+                    + " mDownloadSize=" + info.mDownloadSize + " mFileSize=" + info.mFileSize
+                    + " createCode=" + code + " tid=" + tid + " ms=" + r.ms + " alive=" + alive);
+        } catch (Throwable ignore) { }
         if (alive) {
             r.ok = true;
             // 迅雷试提交已经真下到字节 → 直接算实测 bps（之前 r.bps 永远 0，排序只能用历史）
@@ -983,7 +989,8 @@ final class LineTrial {
             } catch (Throwable ignore) { }
         }
         else if (err != 0 || st == 3 || st == 4) {
-            r.kind = "dead"; r.reason = "xunlei status=" + st + " err=" + err;
+            r.kind = "dead"; r.reason = "xunlei status=" + st + " err=" + err
+                    + " dl=" + info.mDownloadSize + " size=" + info.mFileSize;
         } else {
             r.kind = "temp"; r.reason = "xunlei 10s 未见元数据";
         }
