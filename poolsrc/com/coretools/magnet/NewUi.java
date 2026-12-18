@@ -61,6 +61,7 @@ public final class NewUi {
     private static Runnable sRefresh;
     private static View[] sPages;
     private static int sCurTab;
+    private static long sAccStamp = -1;
 
     /** 供 LiveTask.finish() 等后台线程调用：把重绘 post 到主线程。 */
     public static void requestRefresh() {
@@ -539,6 +540,31 @@ public final class NewUi {
                 }
                 android.util.Log.i("NewUi", "refreshDone: running=" + LiveTask.running
                         + " done=" + LiveTask.done + " total=" + LiveTask.total + " seg=" + sSeg);
+                // 账号页停留时的自动刷新：poolstatus / 磁力宅账号文件一变就重建，
+                // 否则后台体检把 token 判失效了，页面还停在“上次验证有效”的旧状态。
+                if (sCurTab == 1 && sPages != null && sPages.length > 1 && sPages[1] != null) {
+                    try {
+                        android.content.Context ac2 = sPages[1].getContext();
+                        if (ac2 instanceof android.app.Activity) {
+                            java.io.File ps = new java.io.File(ac2.getFilesDir(), "poolstatus.json");
+                            java.io.File acc = new java.io.File(ac2.getFilesDir(),
+                                    "accounts/cilizhai_accounts.jsonl");
+                            long m = (ps.exists() ? ps.lastModified() : 0)
+                                    + (acc.exists() ? acc.lastModified() : 0);
+                            if (m != sAccStamp) {
+                                sAccStamp = m;
+                                View freshAcc = buildAccounts((android.app.Activity) ac2);
+                                ViewGroup fp2 = (ViewGroup) sPages[1].getParent();
+                                if (fp2 != null) {
+                                    int pos2 = fp2.indexOfChild(sPages[1]);
+                                    fp2.removeViewAt(pos2);
+                                    fp2.addView(freshAcc, pos2);
+                                    sPages[1] = freshAcc;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignore) { }
+                }
                 doneCol.removeAllViews();
                 java.util.List<org.json.JSONObject> ts = TaskStore.list(act);
                 boolean wantLive = sSeg == 0 || sSeg == 1;
@@ -1106,6 +1132,18 @@ public final class NewUi {
         clzRow.setPadding(dp(act, 12), dp(act, 12), dp(act, 12), dp(act, 12));
         clzRow.addView(label(act, "磁力宅", 14, INK, Typeface.BOLD));
         clzRow.addView(label(act, clzStatus(act), 11, INK2, Typeface.NORMAL));
+        java.util.Map<String, String> hsClz = poolStatus(act);
+        String clzNow = hsClz.get("cilizhai");
+        if (clzNow != null) {
+            String tss = hsClz.get("_ts");
+            if (deadOf(clzNow) > 0) {
+                clzRow.addView(label(act, "⚠ 当前：token 已失效（体检 "
+                        + (tss == null ? "" : tss) + "）", 11, BAD, Typeface.NORMAL));
+            } else {
+                clzRow.addView(label(act, "当前：可用（体检 "
+                        + (tss == null ? "" : tss) + "）", 11, OK, Typeface.NORMAL));
+            }
+        }
         long okAt = act.getSharedPreferences("poolmaint", Context.MODE_PRIVATE)
                 .getLong("clz_ok_at", 0);
         if (okAt > 0) {
