@@ -892,6 +892,41 @@ final class LineTrial {
                     java.lang.reflect.Method mres = c.getDeclaredMethod("resolve", String.class);
                     mres.setAccessible(true);
                     java.util.List<?> files = null;
+                    // 先测已有文件的下载层 bps（报告：terabox 下载层可用）——不等磁力离线
+                    try {
+                        apply.invoke(engine, 0);
+                        java.lang.reflect.Method mwalk0 = c.getDeclaredMethod("walk", String.class, int.class);
+                        mwalk0.setAccessible(true);
+                        java.util.List<?> all0 = (java.util.List<?>) mwalk0.invoke(engine, "/", 0);
+                        int tried0 = 0;
+                        if (all0 != null) {
+                            for (Object o : all0) {
+                                if (tried0 >= 12) break;
+                                tried0++;
+                                java.lang.reflect.Field fp0 = o.getClass().getDeclaredField("path");
+                                fp0.setAccessible(true);
+                                String p0 = String.valueOf(fp0.get(o));
+                                java.lang.reflect.Method gd0 = c.getDeclaredMethod("getDlink", String.class);
+                                gd0.setAccessible(true);
+                                String dl0 = (String) gd0.invoke(engine, p0);
+                                if (dl0 != null && dl0.length() > 10) {
+                                    String nd0 = "";
+                                    try {
+                                        java.lang.reflect.Field fn0 = c.getDeclaredField("ndus");
+                                        fn0.setAccessible(true);
+                                        nd0 = String.valueOf(fn0.get(engine));
+                                    } catch (Throwable ignore) { }
+                                    long bps0 = rangeSpeedTbx(dl0, nd0);
+                                    if (bps0 > 0) {
+                                        sLastBps.put("terabox", bps0);
+                                        RouteStats.record(ctx, "terabox", bps0, 1000L, true);
+                                        SubmitLog.log("terabox speed bps(已有文件)=" + bps0);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable t0) { SubmitLog.log("terabox speed quick ex " + t0); }
                     // C324：status=5 异步中要等几分钟，300s 前不下结论（90s 太短，会误判）
                     try {
                         Class.forName("com.coretools.magnet.line.TeraboxEngine")
@@ -912,6 +947,47 @@ final class LineTrial {
                         Class.forName("com.coretools.magnet.line.TeraboxEngine")
                                 .getField("SHORT_TIMEOUT_MS").setLong(null, 0L);
                     } catch (Throwable ignore) { }
+                    // 报告：terabox 下载层可用（旧号云盘里有历史落盘文件）；磁力离线拿不到文件时，
+                    // 用旧号云盘里的已有文件测一次 dlink+Range 的 bps，选路才有速度证据。
+                    boolean anyFile = files != null && !files.isEmpty();
+                    if (!anyFile) {
+                        try {
+                            apply.invoke(engine, 0);
+                            java.lang.reflect.Method mwalk = c.getDeclaredMethod("walk", String.class, int.class);
+                            mwalk.setAccessible(true);
+                            java.util.List<?> all = (java.util.List<?>) mwalk.invoke(engine, "/", 0);
+                            int tried = 0;
+                            if (all != null) {
+                                for (Object o : all) {
+                                    if (tried >= 12) break;
+                                    tried++;
+                                    java.lang.reflect.Field fp = o.getClass().getDeclaredField("path");
+                                    fp.setAccessible(true);
+                                    String p = String.valueOf(fp.get(o));
+                                    java.lang.reflect.Method gd = c.getDeclaredMethod("getDlink", String.class);
+                                    gd.setAccessible(true);
+                                    String dl = (String) gd.invoke(engine, p);
+                                    if (dl != null && dl.length() > 10) {
+                                        String nd2 = "";
+                                        try {
+                                            java.lang.reflect.Field fn2 = c.getDeclaredField("ndus");
+                                            fn2.setAccessible(true);
+                                            nd2 = String.valueOf(fn2.get(engine));
+                                        } catch (Throwable ignore) { }
+                                        long bps2 = rangeSpeedTbx(dl, nd2);
+                                        if (bps2 > 0) {
+                                            sLastBps.put("terabox", bps2);
+                                            RouteStats.record(ctx, "terabox", bps2, 1000L, true);
+                                            SubmitLog.log("terabox speed bps(已有文件)=" + bps2);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable t2) {
+                            SubmitLog.log("terabox speed 已有文件 ex " + t2);
+                        }
+                    }
                     SubmitLog.log("terabox resolve n=" + (files == null ? -1 : files.size()));
                     if (files != null && !files.isEmpty()) {
                         Object f = files.get(0);
@@ -1298,6 +1374,48 @@ final class LineTrial {
         if (bps > 0) return bps;
         return rangeSpeedVia(url, new java.net.Proxy(java.net.Proxy.Type.HTTP,
                 new java.net.InetSocketAddress("127.0.0.1", 7890)));
+    }
+
+    /** TeraBox 直链测速（按 zip 报告）：UA 与取 dlink 时一致 + Cookie ndus;PANWEB=1 + 跟随 302。 */
+    private static long rangeSpeedTbx(String url, String ndus) {
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL(url).openConnection(java.net.Proxy.NO_PROXY);
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("Range", "bytes=0-12582911");
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            if (ndus != null && ndus.length() > 0) {
+                c.setRequestProperty("Cookie", "ndus=" + ndus + "; PANWEB=1");
+            }
+            int code = c.getResponseCode();
+            if (code != 200 && code != 206) return 0L;
+            InputStream in = c.getInputStream();
+            long t0 = System.currentTimeMillis();
+            long warmEnd = t0 + 1000L;
+            long gotWarm = 0; boolean warmed = false;
+            byte[] buf = new byte[16384];
+            long got = 0; int n;
+            while (got < 12582912L && System.currentTimeMillis() - t0 < 5000L) {
+                if (!warmed && System.currentTimeMillis() >= warmEnd) { warmed = true; gotWarm = got; }
+                n = in.read(buf);
+                if (n <= 0) break;
+                got += n;
+            }
+            in.close();
+            long e = System.currentTimeMillis();
+            if (warmed && e - warmEnd >= 300L) {
+                long bytes = got - gotWarm;
+                if (bytes < 262144L) return 0L;
+                return bytes * 1000L / Math.max(1L, e - warmEnd);
+            }
+            if (got < 262144L) return 0L;
+            return got * 1000L / Math.max(1L, e - t0);
+        } catch (Throwable t) {
+            return 0L;
+        }
     }
 
     private static long rangeSpeedVia(String url, java.net.Proxy proxy) {
