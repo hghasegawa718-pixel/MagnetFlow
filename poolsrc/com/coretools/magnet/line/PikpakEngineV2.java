@@ -160,11 +160,17 @@ public final class PikpakEngineV2 implements LineEngine {
                 l.onError("pikpak: 云端文件不全（" + chosen.size() + "/" + wantN + " 个选中文件）");
                 return false;
             }
-            // ② 名字匹配不到再退到索引（文件名被改名等极端情况）
-            if (chosen.isEmpty()) {
+            // ② 只有没存名字（老任务/整包）时才允许按索引兜底。
+            //    有 sel_names 却名字、大小都对不上时，用索引去云端列表取会取到别的文件
+            //    （实测：选了 430MB 的 mp4，云端列表里没它，索引 1 取到了 406KB 的图片）。
+            if (chosen.isEmpty() && wantN == 0) {
                 for (int p : picks) {
                     if (p >= 1 && p <= out[0].size()) chosen.add(out[0].get(p - 1));
                 }
+            }
+            if (chosen.isEmpty() && wantN > 0) {
+                Log.w(TAG, "[pikpak-v2] 名字/大小都匹配不到选中文件 wantN=" + wantN
+                        + " picks=" + Settings.selIdxStatic + " selNames=" + namesCsv);
             }
             if (chosen.isEmpty()) {
                 StringBuilder cn = new StringBuilder();

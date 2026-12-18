@@ -997,15 +997,23 @@ public final class PoolMaint {
         Object detail = p.getClass().getField("detail").get(p);
         String d = detail == null ? "" : String.valueOf(detail);
         r.ok = d.contains("有效") || d.contains("空间");
-        // 空间 0MB/Y = 云盘空间满了：token 没坏（别拉黑），但这条线现在没法转存 →
-        // 按 unknown 处理（不计可用 → 触发补号），不然“有效但空间 0”会被当可用。
+        // 引擎 detail 的格式是“空间 space_used MB / space_size MB”（已用/总量）。
+        // ★ mg133 曾把 “空间 0MB/1150976MB”（已用 0 = 空的）当成“空间满” → ok=false+unknown
+        //   → 磁力宅明明 token 有效却一路显示 0/1 可用。这里改回按 已用>=总量（剩余<64MB）判。
         if (r.ok && d.contains("空间 ")) {
             try {
                 String sp = d.substring(d.indexOf("空间 ") + 3).trim();
-                if (sp.startsWith("0MB") || sp.startsWith("0.0")) {
+                int sl = sp.indexOf('/');
+                String left = sl > 0 ? sp.substring(0, sl) : sp;
+                String right = sl > 0 ? sp.substring(sl + 1) : "";
+                if (left.endsWith("MB")) left = left.substring(0, left.length() - 2);
+                if (right.endsWith("MB")) right = right.substring(0, right.length() - 2);
+                long used = Long.parseLong(left.trim());
+                long total = right.length() > 0 ? Long.parseLong(right.trim()) : 0;
+                if (total > 0 && total - used <= 64) {
                     r.ok = false;
                     r.unknown = true;
-                    r.note = d + "（空间满，不计可用）";
+                    r.note = d + "（空间剩 " + (total - used) + "MB，不计可用）";
                 }
             } catch (Throwable ignore) { }
         }
