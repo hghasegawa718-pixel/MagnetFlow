@@ -555,7 +555,7 @@ public final class NewUi {
                         case android.view.MotionEvent.ACTION_DOWN:
                             downX = e.getRawX(); downY = e.getRawY(); armed[0] = true;
                             UI_H.removeCallbacks(fire);
-                            UI_H.postDelayed(fire, 550);
+                            UI_H.postDelayed(fire, 350);
                             break;
                         case android.view.MotionEvent.ACTION_MOVE:
                             if (Math.abs(e.getRawX() - downX) > dp(act, 14)
@@ -880,12 +880,39 @@ public final class NewUi {
                     final long rowTs = o.optLong("ts", 0);
                     LinearLayout row = new LinearLayout(act);
                     try { row.setTag(Long.valueOf(rowTs)); } catch (Throwable ignore) { }
+                    // 长按 350ms 进多选（比系统 ~500ms 短）；按下暂停列表重建，抬起恢复
+                    final Runnable rowHold = new Runnable() {
+                        public void run() {
+                            if (!sHold || sMulti) return;
+                            sMulti = true;
+                            sPicked.clear();
+                            sPicked.add(rowTs);
+                            sHold = false;
+                            if (sRefresh != null) sRefresh.run();
+                        }
+                    };
                     row.setOnTouchListener(new View.OnTouchListener() {
+                        float y0;
                         public boolean onTouch(View v, android.view.MotionEvent e) {
-                            int a = e.getActionMasked();
-                            if (a == android.view.MotionEvent.ACTION_DOWN) sHold = true;
-                            else if (a == android.view.MotionEvent.ACTION_UP
-                                    || a == android.view.MotionEvent.ACTION_CANCEL) sHold = false;
+                            switch (e.getActionMasked()) {
+                                case android.view.MotionEvent.ACTION_DOWN:
+                                    sHold = true;
+                                    y0 = e.getRawY();
+                                    UI_H.removeCallbacks(rowHold);
+                                    UI_H.postDelayed(rowHold, 350);
+                                    break;
+                                case android.view.MotionEvent.ACTION_MOVE:
+                                    if (Math.abs(e.getRawY() - y0) > dp(act, 16)) {
+                                        UI_H.removeCallbacks(rowHold);
+                                        sHold = false;
+                                    }
+                                    break;
+                                case android.view.MotionEvent.ACTION_UP:
+                                case android.view.MotionEvent.ACTION_CANCEL:
+                                    UI_H.removeCallbacks(rowHold);
+                                    sHold = false;
+                                    break;
+                            }
                             return false;
                         }
                     });
