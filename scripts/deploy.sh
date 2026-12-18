@@ -288,6 +288,26 @@ if a0 in s0:
     s0 = s0.replace(a0, '    const/16 v2, 0x9\n\n    invoke-static {v1, v2}, Ljava/lang/Math;->min(II)I', 1)
     open(p, 'w').write(s0)
     print('probeAll cap 9')
+p = 'smali/classes/org/magnetflow/app/ui/DownloadService$2.smali'
+s0 = open(p).read()
+o = """    invoke-static/range {v0 .. v6}, Lorg/magnetflow/app/LiveTask;->progress(Ljava/lang/String;JJJ)V
+
+    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$2;->this$0:Lorg/magnetflow/app/ui/DownloadService;
+
+    const-wide/16 v7, 0x0
+"""
+n = """    invoke-static/range {v0 .. v6}, Lorg/magnetflow/app/LiveTask;->progress(Ljava/lang/String;JJJ)V
+
+    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$2;->this$0:Lorg/magnetflow/app/ui/DownloadService;
+
+    goto :cond_0
+
+    const-wide/16 v7, 0x0
+"""
+if o in s0 and 'goto :cond_0' not in s0:
+    s0 = s0.replace(o, n, 1)
+    open(p, 'w').write(s0)
+    print('DownloadService$2 premature-finish disabled')
 print('patches ok')
 EOF
 cd /root/build

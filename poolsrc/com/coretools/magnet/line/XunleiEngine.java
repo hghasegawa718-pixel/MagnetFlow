@@ -330,7 +330,9 @@ public final class XunleiEngine implements LineEngine {
                 int status = info.mTaskStatus;
                 if (done != lastBytes) { idle = 0; lastBytes = done; }
                 else idle++;
-                l.onProgress(done, total, 0);
+                // ★ 别在元数据阶段调 onProgress：此时 total 是 .torrent 的大小（如 11KB），
+                // done 拿满时 DownloadService 的 "小文件(total<8MB)且 done>=total → 当完成"
+                // 会把 LiveTask.finish() 掉 → 界面的“下载中”卡片消失，而 BT 阶段才刚开始。
                 if (status == 2 || (total > 0 && done >= total)) break;
                 if (status == 3 || status == 4) {
                     l.onError("迅雷任务失败 status=" + status + " err=" + info.mErrorCode);
