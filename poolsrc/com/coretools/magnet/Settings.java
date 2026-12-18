@@ -63,6 +63,14 @@ public final class Settings {
         if (c != null) sp(c).edit().putString("sel_names", selNamesStatic).apply();
     }
 
+    /** 预览时种子内文件总数（0=未知）；进程重启后从持久化读回。 */
+    public static int selectedTotal() {
+        if (selTotalStatic == 0 && LiveTask.appCtx != null) {
+            try { selTotalStatic = sp(LiveTask.appCtx).getInt("sel_total", 0); } catch (Throwable ignore) { }
+        }
+        return selTotalStatic;
+    }
+
     public static void setSelectedTotal(Context c, int total) {
         selTotalStatic = total;
         sp(c).edit().putInt("sel_total", total).apply();

@@ -568,7 +568,30 @@ public final class PikpakPick {
     }
 
     /** 把一个云端任务/文件夹展开成可下载的文件列表。 */
+    /**
+     * 云端列表可能没列全（实测：离线任务刚完成时 collect 到 1 个 jpeg，
+     * 十几分钟后再 collect 是 15 个，选中的 mp4 才出现）。
+     * 条目数 < 预览时的 sel_total 就等 2s 重拉，最多 5 次。
+     */
     private static List<Item> collect(String tok, String dev, String uid, String rootId) {
+        List<Item> out = collectRaw(tok, dev, uid, rootId);
+        int want = Settings.selectedTotal();
+        int tries = 0;
+        while (want > 0 && out.size() < want && tries < 5) {
+            tries++;
+            Log.i(TAG, "[collect] 云端列表不全 " + out.size() + "/" + want
+                    + "，2s 后重拉 #" + tries);
+            try { Thread.sleep(2000); } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt(); break;
+            }
+            out = collectRaw(tok, dev, uid, rootId);
+        }
+        if (want > 0 && out.size() < want)
+            Log.w(TAG, "[collect] 重拉后仍不全 " + out.size() + "/" + want + "（按现有条目匹配）");
+        return out;
+    }
+
+    private static List<Item> collectRaw(String tok, String dev, String uid, String rootId) {
         List<Item> out = new ArrayList<Item>();
         List<String> ids = new ArrayList<String>();
         String capF = PkSign.tokenFor("GET:/drive/v1/files", tok, uid);
