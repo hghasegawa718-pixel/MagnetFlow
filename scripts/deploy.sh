@@ -317,7 +317,7 @@ o = """    sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/c
     invoke-interface {v2, v4, v5, v3}, Ljava/util/concurrent/Future;->get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"""
 n = """    sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/concurrent/TimeUnit;
 
-    const-wide/16 v4, 0x19
+    const-wide/16 v4, 0x2d
 
     invoke-interface {v2, v4, v5, v3}, Ljava/util/concurrent/Future;->get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"""
 if o in s0:

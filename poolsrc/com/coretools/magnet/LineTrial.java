@@ -635,6 +635,9 @@ final class LineTrial {
             if (r == null) continue;
             if (r.ok) return r;
             last = r;
+            if ("temp".equals(r.kind) && r.reason != null && r.reason.contains("未完成")) {
+                return r;   // 种子级：云端没缓存，换号也一样，别每个号各等 30 秒
+            }
             if ("temp".equals(r.kind) || "auth".equals(r.kind)
                     || ("full".equals(r.kind) && r.reason != null && r.reason.contains("space"))) {
                 // 每日离线额度用完 → 记 quotaOut：体检会把它当不可用（界面与选路一致）
@@ -695,6 +698,38 @@ final class LineTrial {
         JSONObject j = new JSONObject(resp);
         r.ok = j.optString("id", "").length() > 0 || j.optJSONObject("task") != null;
         if (!r.ok) classify(r, resp);
+        if (r.ok) {
+            // ★ 受理成功 ≠ 能下载。必须等云端任务真到 PHASE_TYPE_COMPLETE 才算试提交通过；
+            // 实测 e7f547 这类：受理很快回 OK，但离线任务永远 RUNNING/ERROR → 下不了，不能再报 OK。
+            try {
+                JSONObject tj = j.optJSONObject("task");
+                String taskId = tj == null ? "" : tj.optString("id", "");
+                if (taskId.length() == 0) taskId = j.optString("id", "");
+                boolean complete = false;
+                long ddl = System.currentTimeMillis() + 30000L;
+                while (System.currentTimeMillis() < ddl && !complete) {
+                    Thread.sleep(3000);
+                    String capT = pc ? PoolMaint.pkCaptchaPc("GET:/drive/v1/tasks", dev, PkSign.userIdOf(tok))
+                            : PkSign.tokenFor("GET:/drive/v1/tasks", tok, PkSign.userIdOf(tok));
+                    Map<String, String> th = new HashMap<String, String>(hdr);
+                    if (capT != null) th.put("X-Captcha-Token", capT);
+                    String lb = getJson("https://api-drive.mypikpak.com/drive/v1/tasks?type=offline&limit=100"
+                            + "&with=reference_resource&client_id=" + cid, th);
+                    if (lb == null) continue;
+                    JSONArray ts = new JSONObject(lb).optJSONArray("tasks");
+                    if (ts == null) continue;
+                    for (int i = 0; i < ts.length(); i++) {
+                        JSONObject t = ts.optJSONObject(i);
+                        if (t != null && taskId.equals(t.optString("id", ""))
+                                && "PHASE_TYPE_COMPLETE".equals(t.optString("phase", ""))) complete = true;
+                    }
+                }
+                if (!complete) {
+                    android.util.Log.i("LineTrial", "pikpak 试提交: 任务 30s 未完成 → 不算 OK task=" + taskId);
+                    r.ok = false; r.kind = "temp"; r.reason = "离线任务 30s 未完成（云端没缓存/在解析）";
+                }
+            } catch (Throwable tt) { android.util.Log.w("LineTrial", "pikpak complete-wait " + tt); }
+        }
         if (r.ok) {
             try {
                 JSONObject t = j.optJSONObject("task");

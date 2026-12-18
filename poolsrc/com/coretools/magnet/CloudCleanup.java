@@ -112,6 +112,13 @@ public final class CloudCleanup {
     }
 
     private static void pikpak(Context ctx) throws Exception {
+        // ★ 有下载在跑（live.json 在）就不能清 pikpak 云盘文件：
+        // 试提交测速保留的 COMPLETE 任务/文件就是即将被实际下载复用的那一份，
+        // MIN_AGE 只有 5 分钟，清理一跑就把它删了 → 下载又得重新提交 → 卡 PHASE_TYPE_RUNNING。
+        if (new java.io.File(ctx.getFilesDir(), "live.json").exists()) {
+            Log.i(TAG, "pikpak cleanup skip: live.json exists (download in progress)");
+            return;
+        }
         // 先让 PikpakPick 把 token 刷一遍（它带 refresh 自愈），
         // 否则这里拿着过期 token 只会刷 "err 16 unauthenticated"。
         try { PikpakPick.sessionsPublic(ctx); } catch (Throwable ignore) { }
