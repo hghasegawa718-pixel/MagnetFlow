@@ -454,7 +454,16 @@ public final class CloudCleanup {
             } catch (Throwable ignore) { }
         }
         Log.i(TAG, "tbSession jsToken len=" + (js == null ? -1 : js.length()));
-        return new String[]{browserId, js == null ? "" : js};
+        // add_task 还要 bdstoken（/main 页里 "bdstoken":"<hex>"）。之前没抓 → Param error 36001。
+        String bd = rx(html, "\"bdstoken\"\\s*:\\s*\"([0-9a-fA-F]{16,})\"");
+        if (bd == null) {
+            try {
+                String plain2 = java.net.URLDecoder.decode(html, "UTF-8");
+                bd = rx(plain2, "\"bdstoken\"\\s*:\\s*\"([0-9a-fA-F]{16,})\"");
+            } catch (Throwable ignore) { }
+        }
+        Log.i(TAG, "tbSession bdstoken len=" + (bd == null ? -1 : bd.length()));
+        return new String[]{browserId, js == null ? "" : js, bd == null ? "" : bd};
     }
 
     private static String tbDelete(String url, String ndus, String browserId, String filelistJson) {

@@ -140,6 +140,24 @@ public class TeraboxEngine implements LineEngine {
                 }
             }
         }
+        // 池里号来自 assets，只有 ndus；jsToken 为空 → common() 签名不全 → add_task
+        // 返回 Param error(36001)。用 CloudCleanup.tbSession（/main 页面正则）抓 jsToken。
+        if (isEmpty(this.jsToken) || isEmpty(this.bdstoken)) {
+            try {
+                Class<?> cc = Class.forName("com.coretools.magnet.CloudCleanup");
+                java.lang.reflect.Method m = cc.getDeclaredMethod("tbSession", String.class);
+                m.setAccessible(true);
+                String[] sess = (String[]) m.invoke(null, this.ndus);
+                if (sess != null && sess.length > 1 && !isEmpty(sess[1])) {
+                    this.jsToken = sess[1];
+                    android.util.Log.i("CoreTools", "[terabox] applyCred 补到 jsToken len=" + sess[1].length());
+                }
+                if (sess != null && sess.length > 2 && !isEmpty(sess[2])) {
+                    this.bdstoken = sess[2];
+                    android.util.Log.i("CoreTools", "[terabox] applyCred 补到 bdstoken len=" + sess[2].length());
+                }
+            } catch (Throwable t) { android.util.Log.w("CoreTools", "[terabox] jsToken tbSession " + t); }
+        }
         return true;
     }
 
