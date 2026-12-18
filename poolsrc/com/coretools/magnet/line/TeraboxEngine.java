@@ -604,6 +604,11 @@ public class TeraboxEngine implements LineEngine {
         qtForm.put("task_ids", taskId);
         qtForm.put("op_type", "0");
         Resp qt = postForm("/rest/2.0/services/cloud_dl", common(), qtForm);
+        if (qt != null) {
+            String bb = qt.body == null ? "" : qt.body;
+            android.util.Log.i("CoreTools", "[terabox] query_task body="
+                    + bb.substring(0, Math.min(600, bb.length())));
+        }
         if (qt == null || qt.code != 200) return null;
         try {
             JSONObject ti = new JSONObject(qt.body).optJSONObject("task_info");
@@ -725,7 +730,11 @@ public class TeraboxEngine implements LineEngine {
     }
 
     private Resp postForm(String path, Map<String, String> query, Map<String, String> form) {
-        return request("POST", BASE + path + qs(query), encodeForm(form),
+        String bodyStr = encodeForm(form);
+        if (path != null && path.contains("cloud_dl")) {
+            android.util.Log.i("CoreTools", "[terabox] form " + bodyStr.substring(0, Math.min(400, bodyStr.length())));
+        }
+        return request("POST", BASE + path + qs(query), bodyStr,
                 "application/x-www-form-urlencoded; charset=UTF-8");
     }
 
@@ -757,8 +766,15 @@ public class TeraboxEngine implements LineEngine {
                 os.flush();
             }
             int code = c.getResponseCode();
+            String ce = c.getHeaderField("Content-Encoding");
             in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            return new Resp(code, readAll(in));
+            // 实测 add_task HTTP=200 但 body 读出来是空 → 服务器回了 gzip（HttpURLConnection 不会自动解）
+            if (in != null && ce != null && ce.toLowerCase().contains("gzip")) {
+                in = new java.util.zip.GZIPInputStream(in);
+            }
+            String body0 = readAll(in);
+            android.util.Log.i("CoreTools", "[terabox] " + method + " " + (url.contains("?") ? url.substring(0, Math.min(url.length(), 120)) : url) + " code=" + code + " ce=" + ce + " len=" + (body0 == null ? -1 : body0.length()));
+            return new Resp(code, body0);
         } catch (Throwable t) {
             android.util.Log.i("CoreTools", "[terabox] request FAIL " + method + " " + url
                     + " -> " + t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -868,7 +884,9 @@ public class TeraboxEngine implements LineEngine {
 
     private static String encForm(String s) {
         try {
-            return URLEncoder.encode(s == null ? "" : s, "UTF-8");
+            // 表单里空格也按 %20（URLEncoder 默认给 '+'，和 curl 的 --data 不一致；
+            // save_path=/Remote Upload 会变 %2FRemote+Upload → add_task 200 但 body 空）
+            return URLEncoder.encode(s == null ? "" : s, "UTF-8").replace("+", "%20");
         } catch (Throwable t) {
             return s == null ? "" : s;
         }

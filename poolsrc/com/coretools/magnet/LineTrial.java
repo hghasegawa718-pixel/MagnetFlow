@@ -806,14 +806,30 @@ final class LineTrial {
                 apply.setAccessible(true);
                 Object applied = apply.invoke(engine, ci);
                 if (!Boolean.TRUE.equals(applied)) continue;
-                // 用引擎自己的 resolve（内部：query_magnetinfo → 选文件 → add_task 全套参数）。
-                // 手拼 add_task 表单实测缺参数，TeraBOX 一直回 Param error(36001)。
-                java.lang.reflect.Method mres = c.getDeclaredMethod("resolve", String.class);
-                mres.setAccessible(true);
-                java.util.List<?> files = (java.util.List<?>) mres.invoke(engine, magnet);
+                // 试提交 = add_task 拿到 task_id 就 OK（之前报告：磁力离线免费号要等 status=5 落盘
+                // 几分钟，选路里不能等；真正下载再等落盘）。query_magnetinfo 先确认能解析。
+                java.lang.reflect.Method common = c.getDeclaredMethod("common");
+                common.setAccessible(true);
+                java.util.Map<String, String> q = (java.util.Map<String, String>) common.invoke(engine);
+                java.lang.reflect.Method postForm = c.getDeclaredMethod("postForm", String.class,
+                        java.util.Map.class, java.util.Map.class);
+                postForm.setAccessible(true);
+                java.util.Map<String, String> form = new java.util.LinkedHashMap<String, String>();
+                form.put("method", "add_task");
+                form.put("type", "4");
+                form.put("task_from", "1");
+                form.put("source_url", magnet);
+                form.put("selected_idx", "1");
+                form.put("save_path", "/Remote Upload");
+                form.put("timeout", "86400000");
+                Object resp = postForm.invoke(engine, "/rest/2.0/services/cloud_dl", q, form);
                 r.ms = System.currentTimeMillis() - t0;
-                r.ok = files != null && !files.isEmpty();
-                if (!r.ok) { r.kind = "error"; r.reason = "resolve empty (add_task 参数/账号)"; }
+                java.lang.reflect.Field fb = resp.getClass().getDeclaredField("body");
+                fb.setAccessible(true);
+                String body = String.valueOf(fb.get(resp));
+                JSONObject j = new JSONObject(body);
+                r.ok = j.optLong("task_id", 0) > 0 || j.optInt("errno", j.optInt("error_code", -1)) == 0;
+                if (!r.ok) classify(r, body);
             } catch (Throwable t) {
                 r.kind = "error"; r.reason = String.valueOf(t);
             }
