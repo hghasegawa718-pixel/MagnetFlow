@@ -635,7 +635,8 @@ final class LineTrial {
             if (r == null) continue;
             if (r.ok) return r;
             last = r;
-            if ("temp".equals(r.kind) || "auth".equals(r.kind)) {
+            if ("temp".equals(r.kind) || "auth".equals(r.kind)
+                    || ("full".equals(r.kind) && r.reason != null && r.reason.contains("space"))) {
                 // 每日离线额度用完 → 记 quotaOut：体检会把它当不可用（界面与选路一致）
                 if (r.reason != null && r.reason.contains("task_daily_create_limit")) {
                     try { PikpakPick.markQuotaOut(ctx, String.valueOf(a.get("email"))); } catch (Throwable ignore) { }
@@ -645,7 +646,7 @@ final class LineTrial {
                         + " " + r.kind + "(" + r.reason + ") → 换下一个号");
                 continue;
             }
-            return r;   // dead/violation/full 是种子级结论，不用换号
+            return r;   // dead/violation 是种子级结论，不用换号
         }
         if (last == null) {
             Result r = new Result(); r.kind = "temp"; r.reason = "探测号全部冷却/失效";
