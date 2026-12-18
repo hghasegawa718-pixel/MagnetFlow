@@ -36,6 +36,7 @@ public final class PickTest {
             String magnet = "";
             String forceLine = null;
             boolean direct = false;
+            boolean noLaunch = false;
             BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
             String s;
             while ((s = br.readLine()) != null) {
@@ -43,6 +44,7 @@ public final class PickTest {
                 if (s.startsWith("magnet:")) magnet = s;
                 else if (s.startsWith("line=")) forceLine = s.substring(5).trim();
                 else if (s.startsWith("direct=")) direct = "1".equals(s.substring(7).trim());
+                else if (s.startsWith("nolaunch=")) noLaunch = "1".equals(s.substring(9).trim());
             }
             br.close();
             f.delete();
@@ -67,7 +69,7 @@ public final class PickTest {
                 }
             } catch (Throwable ignore) { }
             Log.i(TAG, "start forceLine=" + forceLine);
-            run(ctx, magnet, forceLine, direct);
+            run(ctx, magnet, forceLine, direct, noLaunch);
         } catch (Throwable t) {
             Log.w(TAG, "maybeStart " + t);
         } finally {
@@ -75,7 +77,7 @@ public final class PickTest {
         }
     }
 
-    private static void run(final Context ctx, final String magnet, final String forceLine, final boolean direct) {
+    private static void run(final Context ctx, final String magnet, final String forceLine, final boolean direct, final boolean noLaunch) {
         new Thread(new Runnable() {
             public void run() {
                 try {
@@ -100,7 +102,10 @@ public final class PickTest {
                     Object picked = RouteSelector2.pick(probes, ctx, magnet);
                     if (picked == null) { Log.w(TAG, "pick null -> 界面会显示无线路命中"); return; }
                     String line = String.valueOf(picked.getClass().getField("line").get(picked));
-                    Log.i(TAG, "picked line=" + line);
+                    Log.i(TAG, "picked line=" + line + " noLaunch=" + noLaunch);
+                    // 批量采样：只做选路，不启动下载服务。
+                    // 反复 startForegroundService 会撞 ForegroundServiceDidNotStartInTimeException 把 App 搞崩。
+                    if (noLaunch) return;
                     launch(ctx, magnet, line, false, false);
                 } catch (Throwable t) {
                     Log.w(TAG, "run " + t);
