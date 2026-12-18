@@ -647,6 +647,18 @@ public final class RouteSelector2 {
         }
         Collections.sort(live, CMP);
 
+        // 写 note 前再捞一次异步 bps（speedProbeTerabox 是线程，可能刚好在等待窗口之后才回来）
+        for (int i = 0; i < live.size(); i++) {
+            Cand c0 = live.get(i);
+            if (c0.bps == 0) {
+                long b0 = LineTrial.lastSpeed(c0.line);
+                if (b0 > 0) {
+                    c0.bps = b0;
+                    c0.note = (c0.note == null ? "" : c0.note) + "；直链实测 "
+                            + String.format(java.util.Locale.US, "%.1f", b0 / 1024.0 / 1024.0) + "MB/s";
+                }
+            }
+        }
         boolean allZero = true;
         for (int i = 0; i < live.size(); i++) {
             if (live.get(i).bps > 0) { allZero = false; break; }
