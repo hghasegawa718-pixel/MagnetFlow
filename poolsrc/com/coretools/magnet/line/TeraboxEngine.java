@@ -527,7 +527,8 @@ public class TeraboxEngine implements LineEngine {
                     : ("HTTP=" + at.code + " body=" + (at.body == null ? "" : at.body.substring(0, Math.min(200, at.body.length()))))));
 
             // ---- 5) 轮询：以「文件真实出现在网盘」为判据，status 只作诊断不作放弃依据 ----
-            long deadline = System.currentTimeMillis()
+            long tStart = System.currentTimeMillis();
+            long deadline = tStart
                     + (SHORT_TIMEOUT_MS > 0 ? SHORT_TIMEOUT_MS : POLL_TIMEOUT_MS);
             String lastStatus = "";
             while (System.currentTimeMillis() < deadline && matches.isEmpty()) {
@@ -549,6 +550,19 @@ public class TeraboxEngine implements LineEngine {
                     lastStatus = status;
                     android.util.Log.i("CoreTools", "[terabox] 落盘轮询 status=" + status
                             + " 匹配文件=" + matches.size());
+                }
+                // 报告（2026-12-05 已修）的“假完成”判据：新注册号 result=0 + finish_time 有值，
+                // 但云盘里根本没有文件。等再久也没用 → 90s 就断，交给上层换号。
+                if (matches.isEmpty() && System.currentTimeMillis() - tStart > 90000L) {
+                    try {
+                        org.json.JSONObject ti = queryTaskInfo(at, taskIdOrNull(at));
+                        if (ti != null && ti.optInt("result", -1) == 0
+                                && ti.optLong("finish_time", 0) > 0) {
+                            android.util.Log.i("CoreTools",
+                                    "[terabox] 假完成 result=0+finish_time 且无文件 → 换号");
+                            break;
+                        }
+                    } catch (Throwable ignore) { }
                 }
             }
         }
@@ -621,6 +635,20 @@ public class TeraboxEngine implements LineEngine {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private org.json.JSONObject queryTaskInfo(Resp at, String taskId) {
+        if (taskId == null || taskId.isEmpty()) return null;
+        Map<String, String> qtForm = new LinkedHashMap<String, String>();
+        qtForm.put("method", "query_task");
+        qtForm.put("task_ids", taskId);
+        qtForm.put("op_type", "0");
+        Resp qt = postForm("/rest/2.0/services/cloud_dl", common(), qtForm);
+        if (qt == null || qt.code != 200) return null;
+        try {
+            org.json.JSONObject ti = new org.json.JSONObject(qt.body).optJSONObject("task_info");
+            return ti == null ? null : ti.optJSONObject(taskId);
+        } catch (Throwable ignored) { return null; }
     }
 
     private List<TbFile> walk(String path, int depth) {
