@@ -877,7 +877,7 @@ public final class NewUi {
                         row.setOnClickListener(new View.OnClickListener() {
                             public void onClick(View v) { openTask(act, o.optString("uri", ""), o.optString("name", "")); }
                         });
-                        row.setOnLongClickListener(new View.OnLongClickListener() {
+                        final View.OnLongClickListener rowLc = new View.OnLongClickListener() {
                             public boolean onLongClick(View v) {
                                 sMulti = true;
                                 sPicked.clear();
@@ -885,7 +885,10 @@ public final class NewUi {
                                 if (sRefresh != null) sRefresh.run();
                                 return true;
                             }
-                        });
+                        };
+                        // 整条都能长按进多选：把监听递归绑到 icon/文字/复选框上（之前只有 row 自己，
+                        // 命中区域太小）。
+                        bindLongClickAll(row, rowLc);
                     }
                     LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2297,6 +2300,19 @@ public final class NewUi {
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".pdf")) return "application/pdf";
         return "*/*";
+    }
+
+    /** 把长按监听递归绑到整棵子树（只要按着这一条就能触发，别只认 row 自己那点区域）。 */
+    private static void bindLongClickAll(android.view.View v, android.view.View.OnLongClickListener l) {
+        try {
+            v.setOnLongClickListener(l);
+            if (v instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    bindLongClickAll(g.getChildAt(i), l);
+                }
+            }
+        } catch (Throwable ignore) { }
     }
 
     private static String human(long b) {
