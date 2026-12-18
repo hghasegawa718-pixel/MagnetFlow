@@ -879,8 +879,18 @@ public final class PoolMaint {
             }
             r.note = "JWT 已过期 → refresh 成功续期";
         }
-        Http h = get0("https://api.torbox.app/v1/api/user/me", at, null);
+        Http h = get0("https://api.torbox.app/v1/api/user/me?settings=true", at, null);
         if (h.code == 200) {
+            // 有 token 但 data.settings 缺失 → createtorrent 会报 "No settings row for this auth_id"
+            // （废号）。体检就判死 → deny+prune → 触发补号，别等选路试提交才发现。
+            try {
+                JSONObject jj = new JSONObject(h.body);
+                JSONObject dd = jj.optJSONObject("data");
+                if (dd != null && (!dd.has("settings") || dd.isNull("settings"))) {
+                    r.note = "no settings row (废号) http=200";
+                    return r;
+                }
+            } catch (Throwable ignore) { }
             r.ok = true;
             String plan = "";
             try { plan = new JSONObject(h.body).optString("plan", ""); } catch (Throwable ignore) { }
