@@ -44,6 +44,8 @@ public final class HeadlessFlow {
     private static volatile Context sApp;
     private static volatile HeadlessFlow sInst;
     public static volatile boolean sRunning;
+    /** 最近一次 captcha/init 被限流（HTTP 409 too frequent）的时间；0=没遇到。 */
+    public static volatile long sRateLimitedAt = 0;
     private static volatile WebView sWv;
     private static volatile String sProxyIn = null;
     private static volatile String sEmailIn = null;
@@ -1235,6 +1237,8 @@ try { cdp.close(); } catch (Exception ignored) { }
         for (int attempt = 0; attempt < 4; attempt++) {
             String u = fetchTxCaptchaUrlOnce(email);
             if (u != null) return u;
+            // 409 too frequent：短时间重试只会更糟，直接停
+            if (System.currentTimeMillis() - sRateLimitedAt < 30000L) return null;
             try { Thread.sleep(1200L + attempt * 1500L); } catch (InterruptedException ignored) { }
         }
         return null;
@@ -1287,6 +1291,9 @@ try { cdp.close(); } catch (Exception ignored) { }
             is.close();
             c.disconnect();
             String resp = new String(bos.toByteArray(), "UTF-8");
+            if (code == 409 || (resp != null && resp.contains("too frequent"))) {
+                sRateLimitedAt = System.currentTimeMillis();
+            }
             L("init status=" + code);
             JSONObject j = new JSONObject(resp);
             mInitToken = j.optString("captcha_token", null);

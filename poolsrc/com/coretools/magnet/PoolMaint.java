@@ -1311,6 +1311,12 @@ public final class PoolMaint {
             }
         }
         if (line.equals("pikpak")) {
+            long pkNext0 = ctx.getSharedPreferences("poolmaint", 0).getLong("pk_next", 0);
+            if (System.currentTimeMillis() < pkNext0) {
+                log("  refill pikpak: SKIP 风控冷却中，剩 "
+                        + ((pkNext0 - System.currentTimeMillis()) / 60000) + "min");
+                return false;
+            }
             // 额度用完 → 体检把号算不可用 → usable<target 会走到这里补号。
             // HeadlessFlow 偶尔第一跑 "captcha/init no url"（网络抖动/captcha 未就绪）就失败，
             // 之前一次失败就放弃、这轮不补了；改成同轮重试一次。
@@ -1324,6 +1330,17 @@ public final class PoolMaint {
                 boolean got = HeadlessFlow.sAccessToken != null && HeadlessFlow.sAccessToken.length() > 20;
                 log("  refill pikpak: " + (got ? "OK " + mask(HeadlessFlow.sEmail) : "FAIL " + HeadlessFlow.sError));
                 if (got) return true;
+                // captcha/init 409 "too frequent"：这是风控限流，8 秒重试只会更糟。
+                // 记下冷却 30 分钟，这段时间体检不再尝试补号。
+                if (System.currentTimeMillis() - HeadlessFlow.sRateLimitedAt < 60000L) {
+                    long until = System.currentTimeMillis() + 30 * 60 * 1000L;
+                    try {
+                        ctx.getSharedPreferences("poolmaint", 0).edit()
+                                .putLong("pk_next", until).apply();
+                    } catch (Throwable ignore) { }
+                    log("  refill pikpak: 被限流(409 too frequent)，冷却 30 分钟再补");
+                    return false;
+                }
                 if (attempt < 2) {
                     try { Thread.sleep(8000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return false; }
                 }
