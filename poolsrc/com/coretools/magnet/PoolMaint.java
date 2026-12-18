@@ -239,6 +239,17 @@ public final class PoolMaint {
                 log("  " + email + " COOL 限流冷却中，跳过（不计可用，触发补号）");
                 continue;
             }
+            // pikpak 每日离线次数（task_daily_create_limit）用完 = 今天这个号废了：
+            // 之前只当“账号有效”计入可用，永远不触发补号，任务只能退到 bt。
+            if ("pikpak".equals(line)) {
+                boolean qout = false;
+                try { qout = com.coretools.magnet.PikpakPick.quotaOutToday(ctx, String.valueOf(a.get("email"))); } catch (Throwable ignore) { }
+                if (qout) {
+                    ok++; cooled++;
+                    log("  " + email + " QUOTA 今日离线次数用完，不计可用（触发补号）");
+                    continue;
+                }
+            }
             Res r = check(ctx, line, a);
             if (line.equals("pikpak")) { try { Thread.sleep(900); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); } }
             // 二次确认：一次 false 可能只是限流/抖动（seedr 曾因此整池被误杀）
