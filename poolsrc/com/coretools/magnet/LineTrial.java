@@ -458,7 +458,7 @@ final class LineTrial {
             }
             if (r == null) continue;
             last = r;
-            if ("temp".equals(r.kind)) { markCool(ctx, "torbox", at); return r; }
+            if ("temp".equals(r.kind)) { markCool(ctx, "torbox", at); continue; }   // 换下一个号，别整条线判“无号可用”
             if (r.ok || "dead".equals(r.kind) || "violation".equals(r.kind)
                     || "full".equals(r.kind)) return r;
             Log.i("LineTrial", "torbox " + r.kind + "(" + r.reason + ") -> 换下一个号");
@@ -606,32 +606,38 @@ final class LineTrial {
     private static Result pikpak(Context ctx, String magnet) throws Exception {
         java.util.List<java.util.Map<String, String>> accs = readAccounts(ctx, "pikpak_accounts.jsonl");
         if (accs.isEmpty()) return null;
-        // 试提交只用“专用探测号”（第一个未被拉黑、未冷却的号）；其它号的每日创建次数
-        // 完整留给真下载，不再一选路就烧号。
-        String tok = null;
+        // 逐个号试：第 1 个号日限额用完/冷却时直接判整条线“无号可用”是误报
+        //（池里还有 3 个可用号）。现在限流/失效的号冷却掉，换下一个继续试，最多 4 个。
+        Result last = null;
+        int tried = 0;
         for (java.util.Map<String, String> a : accs) {
+            if (tried >= 4) break;
             String t = a.get("access_token");
             if (t == null || t.length() < 10) continue;
             if (denied(ctx, "pikpak", a.get("email"))) continue;
             if (isCool(ctx, "pikpak", t)) continue;
-            tok = t; break;
+            tried++;
+            Result r = pikpakOne(ctx, t, magnet);
+            if (r == null) continue;
+            if (r.ok) return r;
+            last = r;
+            if ("temp".equals(r.kind) || "auth".equals(r.kind)) {
+                // 每日离线额度用完 → 记 quotaOut：体检会把它当不可用（界面与选路一致）
+                if (r.reason != null && r.reason.contains("task_daily_create_limit")) {
+                    try { PikpakPick.markQuotaOut(ctx, String.valueOf(a.get("email"))); } catch (Throwable ignore) { }
+                }
+                markCool(ctx, "pikpak", t);
+                Log.i(TAG, "pikpak 探测号 " + mask(String.valueOf(a.get("email")))
+                        + " " + r.kind + "(" + r.reason + ") → 换下一个号");
+                continue;
+            }
+            return r;   // dead/violation/full 是种子级结论，不用换号
         }
-        if (tok == null) {
-            Result r = new Result(); r.kind = "temp"; r.reason = "探测号冷却中（保留其它号每日次数）";
+        if (last == null) {
+            Result r = new Result(); r.kind = "temp"; r.reason = "探测号全部冷却/失效";
             return r;
         }
-        Result r = pikpakOne(ctx, tok, magnet);
-        if (r != null && "temp".equals(r.kind)) markCool(ctx, "pikpak", tok);
-        // 探测号 token 过期/失效：不把整条线判死（auth 会被当 dead 排除）；
-        // 冷却这个号，改天/下次换下一个探测号。
-        if (r != null && "auth".equals(r.kind)) {
-            markCool(ctx, "pikpak", tok);
-            Result t = new Result();
-            t.kind = "temp";
-            t.reason = "探测号token失效(" + (r.reason == null ? "" : r.reason) + ")，冷却并留给下个号";
-            return t;
-        }
-        return r;
+        return last;
     }
 
     private static Result pikpakOne(Context ctx, String tok, String magnet) throws Exception {
@@ -709,12 +715,9 @@ final class LineTrial {
         if (tbPool == null || tbPool.isEmpty()) return null;
         Class<?> c = Class.forName("com.coretools.magnet.line.TeraboxEngine");
         Result last = null;
-        int n = Math.min(tbPool.size(), 1);   // 试提交只用 1 个探测号
-        if (isCool(ctx, "terabox", String.valueOf(tbPool.get(0)))) {
-            Result cr = new Result(); cr.kind = "temp"; cr.reason = "探测号冷却中";
-            return cr;
-        }
+        int n = Math.min(tbPool.size(), 4);   // 最多试 4 个号（冷却的跳过）
         for (int ci = 0; ci < n; ci++) {
+            if (isCool(ctx, "terabox", String.valueOf(tbPool.get(ci)))) continue;
             Result r = new Result(); long t0 = System.currentTimeMillis();
             try {
                 Object engine = c.getConstructor().newInstance();
