@@ -886,6 +886,11 @@ final class LineTrial {
                 return r;
             }
             last = r;
+            if ("temp".equals(r.kind) && r.reason != null && r.reason.contains("解析中")) {
+                // 这个号有效、种子还在解析 → 立即返回；别再拿后面的旧号去试，
+                // 否则最后一个 E_INVALID_TOKEN 会把结论盖成“试提交失败[死种]”
+                return r;
+            }
             // “视频列表解析中”只是种子还在解析，不是限流 → 不能把 token 冷却 12 小时
             // （mg146 把它归 temp 后这里 markCool，结果雷达显示磁力宅 0 可用）
             String rr = r.reason == null ? "" : r.reason;
