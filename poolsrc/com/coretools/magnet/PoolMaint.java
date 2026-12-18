@@ -850,6 +850,7 @@ public final class PoolMaint {
             try {
                 refreshed = com.coretools.magnet.TorboxHttpReg.refresh(a);
             } catch (Throwable t) {
+                r.unknown = true;   // 网络异常不是 token 坏，别把号判死
                 r.note = "refresh 异常 " + root(t);
                 return r;
             }
@@ -905,6 +906,8 @@ public final class PoolMaint {
                 JSONObject j = new JSONObject(body);
                 String total = j.optString("total", "");
                 String used = j.optString("used", "");
+                // 只有 JSON 解析成功才算 ok：之前先 r.ok=true 再 parse，parse 抛异常时
+                // r.ok 仍为 true（同时又 unknown=true）→ doLine 先看 r.ok，把这个号当可用。
                 r.ok = true;
                 r.note = "http=200 total=" + total + " used=" + used;
             } catch (Throwable t) {
