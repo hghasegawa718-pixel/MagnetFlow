@@ -352,6 +352,47 @@ if o in s0 and 'probe 逐号 checkActiveCred' not in s0:
     s0 = s0.replace(o, n, 1)
     open(p, 'w').write(s0)
     print('TorboxEngine.probe -> instant hit')
+p = 'smali/classes/org/magnetflow/app/ui/DownloadService.smali'
+s0 = open(p).read()
+o1 = """    const/4 v0, 0x2
+
+    return v0
+
+    :cond_0"""
+n1 = """    invoke-direct {p0}, Lorg/magnetflow/app/ui/DownloadService;->buildNotification()Landroid/app/Notification;
+
+    move-result-object v0
+
+    const/4 v1, 0x1
+
+    invoke-virtual {p0, v1, v0}, Lorg/magnetflow/app/ui/DownloadService;->startForeground(ILandroid/app/Notification;)V
+
+    const/4 v0, 0x2
+
+    return v0
+
+    :cond_0"""
+if o1 in s0 and 'ctl_cancel' in s0:
+    s0 = s0.replace(o1, n1, 1)
+    print('DownloadService ctl_cancel early-return startForeground')
+o2 = """    :cond_9
+    :goto_7
+    invoke-virtual {p0}, Lorg/magnetflow/app/ui/DownloadService;->stopSelf()V"""
+n2 = """    :cond_9
+    :goto_7
+    invoke-direct {p0}, Lorg/magnetflow/app/ui/DownloadService;->buildNotification()Landroid/app/Notification;
+
+    move-result-object v0
+
+    const/4 v1, 0x1
+
+    invoke-virtual {p0, v1, v0}, Lorg/magnetflow/app/ui/DownloadService;->startForeground(ILandroid/app/Notification;)V
+
+    invoke-virtual {p0}, Lorg/magnetflow/app/ui/DownloadService;->stopSelf()V"""
+if o2 in s0:
+    s0 = s0.replace(o2, n2, 1)
+    print('DownloadService empty-magnet early-return startForeground')
+open(p, 'w').write(s0)
 print('patches ok')
 EOF
 cd /root/build

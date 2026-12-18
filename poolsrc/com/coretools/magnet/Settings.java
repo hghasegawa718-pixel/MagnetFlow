@@ -24,7 +24,7 @@ public final class Settings {
     public static void setAutoRefill(Context c, boolean v) { sp(c).edit().putBoolean("auto_refill", v).apply(); }
 
     /** pikpak 目标账号数（风控严时可调小，默认 4）。 */
-    public static int pikpakTarget(Context c) { return sp(c).getInt("pk_target", 3); }
+    public static int pikpakTarget(Context c) { return sp(c).getInt("pk_target", 8); }
     public static void setPikpakTarget(Context c, int v) { sp(c).edit().putInt("pk_target", v).apply(); }
 
     /** 本地 BT 是否走 HTTP 代理（默认直连：DHT/UDP tracker 走 socks5 基本不通）。 */

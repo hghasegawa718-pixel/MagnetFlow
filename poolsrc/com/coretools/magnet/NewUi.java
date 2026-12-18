@@ -939,6 +939,7 @@ public final class NewUi {
             public void onClick(View v) { v.setVisibility(View.GONE); }
         });
         stage.addView(logScroll, logLp);
+        sProbeLogScroll = logScroll;
 
         final Handler h = UI_H;
         if (sPoll != null) { try { UI_H.removeCallbacks(sPoll); } catch (Throwable ignore) { } sPoll = null; }
@@ -969,7 +970,9 @@ public final class NewUi {
                             }
                         } else {
                             empty.setVisibility(View.GONE);
-                            logScroll.setVisibility(View.VISIBLE);
+                            if (sHudOverlay == null || sHudOverlay.getVisibility() != View.VISIBLE) {
+                                logScroll.setVisibility(View.VISIBLE);
+                            }
                             logScroll.post(new Runnable() {
                                 public void run() { logScroll.fullScroll(View.FOCUS_DOWN); }
                             });
@@ -3150,6 +3153,7 @@ public final class NewUi {
     // ======================= 选路炫酷 HUD（雷达动画遮罩） =======================
 
     private static volatile RouteHudOverlay sHudOverlay;
+    private static volatile android.view.View sProbeLogScroll;   // 页面里那个“=== 探测”文本块
 
     /**
      * 全屏遮罩：提交磁力时从中央弹出雷达动画，选路完成/换线播完自动淡出。
@@ -3157,9 +3161,34 @@ public final class NewUi {
      */
     private static final class RouteHudOverlay extends FrameLayout {
         final RouteHudView radar;
+        TextView probeBox;
+        TextView probeLog;
+        ScrollView probeScroll;
+        final Activity act;
+        private final android.os.Handler tick = new android.os.Handler(android.os.Looper.getMainLooper());
+        private final Runnable sync = new Runnable() {
+            public void run() {
+                try {
+                    if (probeBox != null && getVisibility() == View.VISIBLE) {
+                        if (act != null) {
+                            Object tObj = getField(act, "tvLog");
+                            if (tObj instanceof String) {
+                                String t = (String) tObj;
+                                int cut = t.lastIndexOf("=== 探测");
+                                if (cut > 0) t = t.substring(cut);
+                                if (probeLog != null) probeLog.setText(t);
+                                if (probeScroll != null) probeScroll.fullScroll(View.FOCUS_DOWN);
+                            }
+                        }
+                        tick.postDelayed(this, 300);
+                    }
+                } catch (Throwable ignore) { }
+            }
+        };
 
         RouteHudOverlay(Context c) {
             super(c);
+            act = c instanceof Activity ? (Activity) c : null;
             setVisibility(View.GONE);
             setAlpha(0f);
             setBackgroundColor(0xC80B101C);
@@ -3175,6 +3204,30 @@ public final class NewUi {
                     dp(c, 290), dp(c, 290));
             lp.gravity = Gravity.CENTER;
             addView(radar, lp);
+            // (mg171) 用户要求：删掉 probeBox 这个黑底状态框，不再显示。
+
+            // ★ “整体探测”日志框：与雷达同级（同一个 overlay 的兄弟 view），
+            // 固定在顶部 150dp，不挡中间的雷达。原来它在页面 stage 里，透过半透明遮罩
+            // 会和雷达重叠。
+            probeLog = new TextView(c);
+            probeLog.setTypeface(Typeface.MONOSPACE);
+            probeLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+            probeLog.setTextColor(0xFFB6C2D6);
+            probeLog.setBackground(round(0xCC111827, 10, 0));
+            probeLog.setPadding(dp(c, 10), dp(c, 6), dp(c, 10), dp(c, 6));
+            // 内容上下滚动（像网页滚动条那样）：外面套一个 ScrollView
+            probeLog.setBackground(null);
+            probeLog.setPadding(dp(c, 6), dp(c, 4), dp(c, 6), dp(c, 4));
+            probeScroll = new ScrollView(c);
+            probeScroll.setBackground(round(0xCC111827, 10, 0));
+            probeScroll.setPadding(dp(c, 4), dp(c, 2), dp(c, 4), dp(c, 2));
+            probeScroll.setVerticalScrollBarEnabled(true);
+            probeScroll.addView(probeLog);
+            FrameLayout.LayoutParams llp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 150));
+            llp.gravity = Gravity.TOP;
+            llp.setMargins(dp(c, 8), dp(c, 10), dp(c, 8), 0);
+            addView(probeScroll, llp);
             // ★ 不再“点遮罩/雷达就收起”：雷达阶段误触后面的遮罩会把界面关掉但任务没取消，
             // 用户以为退出了。现在只有下面那个「退出」按钮才会收起/取消；点空白什么都不做。
             setOnClickListener(new View.OnClickListener() {
@@ -3214,6 +3267,8 @@ public final class NewUi {
 
         void show() {
             try { bringToFront(); setElevation(999f); } catch (Throwable ignore) { }
+            try { if (sProbeLogScroll != null) sProbeLogScroll.setVisibility(View.GONE); } catch (Throwable ignore) { }
+            tick.removeCallbacks(sync); tick.post(sync);
             if (getVisibility() != View.VISIBLE) {
                 setVisibility(View.VISIBLE);
                 setAlpha(0f);
@@ -3246,6 +3301,8 @@ public final class NewUi {
                 "terabox", "torbox", "seedr", "cilizhai", "xunlei"};
         private static final int ST_IDLE = 0, ST_PROBING = 1, ST_OK = 2, ST_DROP = 3, ST_PICKED = 4;
 
+        String curPhase() { return phase; }
+        String curSub() { return sub; }
         private final int[] st = new int[LINES.length];
         private final String[] dropWhy = new String[LINES.length];
         private String phase = "待命 · 提交磁力后自动选路";
