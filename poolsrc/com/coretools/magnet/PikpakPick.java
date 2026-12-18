@@ -595,6 +595,13 @@ public final class PikpakPick {
             }
         }
         if (ids.isEmpty()) ids.add(rootId);
+        // 诊断：云端这个任务的根是 file 还是 folder、folder 下有多少子文件
+        try {
+            StringBuilder dbg = new StringBuilder();
+            for (String x : ids) dbg.append(x).append(',');
+            Log.i(TAG, "[collect] root=" + rootId + " kind=" + kind + " ids=" + ids.size()
+                    + " ids=" + dbg);
+        } catch (Throwable ignore) { }
 
         for (String fid : ids) {
             Resp fl = http("GET", API + "/drive/v1/files/" + fid + "?usage=FETCH&_magic=2021&client_id=" + CID,
@@ -616,8 +623,15 @@ public final class PikpakPick {
                 }
                 if (it.url.length() == 0) it.url = o.optString("web_content_link", "");
                 if (it.url.length() > 0) out.add(it);
+                else Log.i(TAG, "[collect] 跳过无直链的项 name=" + it.name
+                        + " size=" + it.size + " id=" + it.id);
             } catch (Throwable ignore) { }
         }
+        try {
+            StringBuilder nb = new StringBuilder();
+            for (Item it : out) nb.append(it.name).append("=").append(it.size).append(" | ");
+            Log.i(TAG, "[collect] items=" + out.size() + " " + nb);
+        } catch (Throwable ignore) { }
         return out;
     }
 
