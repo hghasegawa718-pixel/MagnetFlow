@@ -211,9 +211,17 @@ public final class RouteSelector2 {
             if (r == null) continue;   // 该线路没实现试提交，保持原样
             if (!r.ok) {
                 if ("temp".equals(r.kind)) {
-                    // 限流/冷却 ≠ 死种：线路保留，只是此轮试提交拿不到 OK
-                    c.limited = true;
-                    c.note = (c.note == null ? "" : c.note) + "；试提交限流(" + r.reason + ")";
+                    // 用户要求：探路 → 下载必须保证有号可用。
+                    // 限流/冷却（pikpak task_daily_create_limit、terabox 探测号冷却…）
+                    // 意味着这条线现在根本没有可用号，直接淘汰，不再“保留候选、排序压后”；
+                    // 否则会选中它，一开下就失败（然后卡住/退到 bt）。
+                    JSONObject rec0 = new JSONObject();
+                    try {
+                        rec0.put("line", c.line);
+                        rec0.put("drop", "无号可用（" + r.reason + "）");
+                        dropArr.put(rec0);
+                    } catch (Throwable ignore) { }
+                    it.remove();
                     continue;
                 }
                 String kindName = "dead".equals(r.kind) ? "死种"
