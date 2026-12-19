@@ -23,6 +23,8 @@ public final class LiveTask {
     private static final java.util.concurrent.atomic.AtomicBoolean TASK_SLOT =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private static volatile String taskSlotMagnet = "";
+    private static volatile long taskSlotSince = 0L;
+    private static final long SLOT_STALE_MS = 15L * 60L * 1000L;
     // start() 为恢复/新任务先调用旧 finish() 清理 live 状态；这次内部清理不能释放新抢到的槽。
     private static volatile boolean suppressSlotRelease = false;
 
@@ -30,8 +32,19 @@ public final class LiveTask {
     public static boolean tryAcquireTaskSlot(String magnet) {
         if (TASK_SLOT.compareAndSet(false, true)) {
             taskSlotMagnet = magnet == null ? "" : magnet;
+            taskSlotSince = System.currentTimeMillis();
             android.util.Log.i("LiveTask", "task slot acquired " + taskSlotMagnet);
             return true;
+        }
+        long age = taskSlotSince <= 0 ? 0 : System.currentTimeMillis() - taskSlotSince;
+        if (!running && age > SLOT_STALE_MS) {
+            android.util.Log.w("LiveTask", "stale task slot recovered age=" + age + " current=" + taskSlotMagnet);
+            releaseTaskSlot();
+            if (TASK_SLOT.compareAndSet(false, true)) {
+                taskSlotMagnet = magnet == null ? "" : magnet;
+                taskSlotSince = System.currentTimeMillis();
+                return true;
+            }
         }
         android.util.Log.w("LiveTask", "task slot busy current=" + taskSlotMagnet);
         return false;
@@ -39,6 +52,7 @@ public final class LiveTask {
 
     public static void releaseTaskSlot() {
         taskSlotMagnet = "";
+        taskSlotSince = 0L;
         TASK_SLOT.set(false);
         android.util.Log.i("LiveTask", "task slot released");
     }
