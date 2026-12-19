@@ -538,16 +538,9 @@ public final class RouteSelector2 {
                 // 云盘线路在探测阶段不给直链，probeSizes 永远空，effSize 恒为 0。
                 // 于是容量检查从来没生效过：seedr 免费 2GB 却去接 2GB+ 的种子，必现 413。
                 // 保守策略：容量 < 5GB 的线路在大小未知时直接当"高风险"，排到最后。
-                if (cap.maxFree < 5L * 1024 * 1024 * 1024) {
-                    // 大小未知 + 小容量线：无法证明放得下 → 规则② 保守直接不可选
-                    JSONObject drec = new JSONObject();
-                    drec.put("line", c.line);
-                    drec.put("drop", "大小未知，容量无法校验（上限仅 " + mb(cap.maxFree) + "MB）");
-                    dropArr.put(drec);
-                    continue;
-                } else {
-                    note.append("；大小未知，容量未校验（排序降级）");
-                }
+                // 用户要求“所有线路都要试提交+参与选路”：大小未知时不丢线，只标 unknownSize 排序降级
+                // （以前小容量线 <5GB 直接 drop → seedr 几乎永远不参与）
+                note.append("；大小未知，容量未校验（排序降级）");
             }
             // 落盘线路要检查本地磁盘：0 不等于无限
             c.maxFree = cap.maxFree;
