@@ -131,7 +131,27 @@ public final class SeedrV1 {
                 return false;
             }
             java.util.List<org.json.JSONObject> chosen = new java.util.ArrayList<org.json.JSONObject>();
-            for (int p : picks) {
+            // 按名字优先匹配：预览列表顺序 ≠ seedr 文件夹内文件顺序，按序号会选错文件（实测选到 BitComet padding 文件）
+            try {
+                String sn = Settings.selectedNames(LiveTask.appCtx);
+                if (sn != null && sn.length() > 0) {
+                    java.util.Set<String> want = new java.util.HashSet<String>();
+                    for (String ln : sn.split("\n")) {
+                        String nm = ln.split("\t")[0].trim();
+                        if (nm.length() > 0) want.add(nm);
+                    }
+                    for (int i = 0; i < all.length(); i++) {
+                        org.json.JSONObject f = all.optJSONObject(i);
+                        if (f == null) continue;
+                        String fn = f.optString("name", "");
+                        int sl = fn.lastIndexOf('/');
+                        String base = sl >= 0 ? fn.substring(sl + 1) : fn;
+                        if (want.contains(fn) || want.contains(base)) chosen.add(f);
+                    }
+                    if (!chosen.isEmpty()) Log.i(TAG, "[seedr-v1] 按名字匹配选中 " + chosen.size() + " 个文件");
+                }
+            } catch (Throwable ignore) { }
+            if (chosen.isEmpty()) for (int p : picks) {
                 if (p >= 1 && p <= all.length()) {
                     org.json.JSONObject f = all.optJSONObject(p - 1);
                     if (f != null) chosen.add(f);
