@@ -253,7 +253,7 @@ public final class RouteSelector2 {
                 c.verified = true;   // 规则①通过：这个种子在该线路提交成功 = 非死种
                 c.trialMs = r.ms;    // 规则④：提交耗时作速度证据（独立字段，不混 bps）
                 if (r.bps > 0) c.bps = r.bps;   // 试提交顺带测到的实测字节速率（如迅雷）
-                c.note = (c.note == null ? "" : c.note) + "；试提交 OK " + r.ms + "ms（非死种）";
+                c.note = (c.note == null ? "" : c.note) + "；试提交 OK（耗时" + r.ms + "ms，不是速度）";
             }
         }
     }
