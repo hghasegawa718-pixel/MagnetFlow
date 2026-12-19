@@ -394,8 +394,10 @@ public final class LiveTask {
         total = prevTotal;
         rate = 0;
         running = true;
-        // 注：不要在这里自动 TaskStore.startTask——name 是 hash，会留下一堆 0 字节的
-        // 「已完成」垃圾记录。恢复中的任务在「下载中」由 LiveTask 的 live 卡显示，完成时由引擎写记录。
+        // 任务从“解析/选路”开始就落一条 running 卡片，避免云端 413、stalled 或换线时
+        // 用户看不到任何任务；finish() -> endTask() 会清掉它，成功文件由引擎正式入库。
+        try { if (appCtx != null) com.coretools.magnet.TaskStore.startTask(appCtx, name); }
+        catch (Throwable t) { android.util.Log.w("LiveTask", "startTask card " + t); }
         // 纯 BT / p2sp / webseed 这些线路本身没有文件名，
         // 起一个后台 DHT 抓元数据，拿到后把 hash 换成真名
         if (n != null && n.toLowerCase().contains("btih:")) {
