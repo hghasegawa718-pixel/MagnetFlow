@@ -617,7 +617,7 @@ public final class RouteSelector2 {
             for (int i = 0; i < live.size(); i++) {
                 Cand c = live.get(i);
                 if (c.bps == 0) {
-                    long b = LineTrial.lastSpeed(c.line);
+                    long b = LineTrial.lastSpeedSince(c.line, t0);
                     if (b > 0) {
                         c.bps = b;
                         c.note = (c.note == null ? "" : c.note)
@@ -644,7 +644,7 @@ public final class RouteSelector2 {
         for (int i = 0; i < live.size(); i++) {
             Cand c0 = live.get(i);
             if (c0.bps == 0) {
-                long b0 = LineTrial.lastSpeed(c0.line);
+                long b0 = LineTrial.lastSpeedSince(c0.line, t0);
                 if (b0 > 0) {
                     c0.bps = b0;
                     c0.note = (c0.note == null ? "" : c0.note) + "；直链实测 "

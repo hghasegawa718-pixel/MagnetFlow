@@ -67,9 +67,18 @@ final class LineTrial {
 
     public static boolean speedRunning() { return !sSpeedRunning.isEmpty(); }
 
+    static final java.util.Map<String, Long> sLastBpsAt = new java.util.concurrent.ConcurrentHashMap<String, Long>();
+
     public static long lastSpeed(String line) {
         Long v = sLastBps.get(line);
         return v == null ? 0L : v.longValue();
+    }
+
+    /** 只返回 sinceMs 之后写入的当前实测 bps（避免上一轮磁力的旧速度污染本轮选路）。 */
+    public static long lastSpeedSince(String line, long sinceMs) {
+        Long t = sLastBpsAt.get(line);
+        if (t == null || t.longValue() < sinceMs) return 0L;
+        return lastSpeed(line);
     }
 
     static final java.util.Map<String, String> sTok = new java.util.concurrent.ConcurrentHashMap<String, String>();
@@ -137,7 +146,10 @@ final class LineTrial {
                     + enc(tok) + "&func=delete_torrent",
                     "torrent_id=" + userTorrentId, null);
         } catch (Throwable ignore) { }
-        if (bps > 0) { try { RouteStats.record(ctx, "seedr", bps, 1000L, true); } catch (Throwable ignore) { } }
+        if (bps > 0) {
+            try { RouteStats.record(ctx, "seedr", bps, 1000L, true); } catch (Throwable ignore) { }
+            sLastBps.put("seedr", bps); sLastBpsAt.put("seedr", System.currentTimeMillis());
+        }
         return bps;
     }
 
@@ -603,7 +615,7 @@ final class LineTrial {
                         // 显示“最快”，但真正重新 createtorrent 时又卡住。
                         if (stalled) {
                             android.util.Log.w("LineTrial", "torbox speed skip state=" + st + " (no seeds)");
-                            sLastBps.remove("torbox");
+                            sLastBps.remove("torbox"); sLastBpsAt.remove("torbox");
                             continue;
                         }
                         boolean ready = "cached".equalsIgnoreCase(st) || "completed".equalsIgnoreCase(st)
@@ -636,7 +648,7 @@ final class LineTrial {
                         long bps = url.length() > 10 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
                             RouteStats.record(ctx, "torbox", bps, 1000L, true);
-                            sLastBps.put("torbox", bps);   // 选路 note 的「直链实测 x MB/s」靠 lastSpeed 读这张表
+                            sLastBps.put("torbox", bps); sLastBpsAt.put("torbox", System.currentTimeMillis());   // 选路 note 的「直链实测 x MB/s」靠 lastSpeed 读这张表
                             android.util.Log.i("LineTrial", "torbox speed bps=" + bps);
                         } else {
                             android.util.Log.i("LineTrial", "torbox speed probe no link/no data");
@@ -938,7 +950,7 @@ final class LineTrial {
                                     } catch (Throwable ignore) { }
                                     long bps0 = rangeSpeedTbx(dl0, nd0);
                                     if (bps0 > 0) {
-                                        sLastBps.put("terabox", bps0);
+                                        sLastBps.put("terabox", bps0); sLastBpsAt.put("terabox", System.currentTimeMillis());
                                         RouteStats.record(ctx, "terabox", bps0, 1000L, true);
                                         SubmitLog.log("terabox speed bps(已有文件)=" + bps0);
                                         break;
@@ -1001,7 +1013,7 @@ final class LineTrial {
                                         } catch (Throwable ignore) { }
                                         long bps2 = rangeSpeedTbx(dl, nd2);
                                         if (bps2 > 0) {
-                                            sLastBps.put("terabox", bps2);
+                                            sLastBps.put("terabox", bps2); sLastBpsAt.put("terabox", System.currentTimeMillis());
                                             RouteStats.record(ctx, "terabox", bps2, 1000L, true);
                                             SubmitLog.log("terabox speed bps(已有文件)=" + bps2);
                                             break;
@@ -1038,7 +1050,7 @@ final class LineTrial {
                         } catch (Throwable ignore) { }
                         long bps = dlink != null && dlink.length() > 10 ? rangeSpeedTbx(dlink, nd3) : 0L;
                         if (bps > 0) {
-                            sLastBps.put("terabox", bps);
+                            sLastBps.put("terabox", bps); sLastBpsAt.put("terabox", System.currentTimeMillis());
                             RouteStats.record(ctx, "terabox", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "terabox speed bps=" + bps);
                         } else {
@@ -1183,7 +1195,7 @@ final class LineTrial {
                         long bps = url != null && url.length() > 10 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
                             try { com.coretools.magnet.CilizhaiV1.rememberProbe(btih, fid, url); } catch (Throwable ignore) { }
-                            sLastBps.put("cilizhai", bps);
+                            sLastBps.put("cilizhai", bps); sLastBpsAt.put("cilizhai", System.currentTimeMillis());
                             RouteStats.record(ctx, "cilizhai", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "cilizhai speed bps=" + bps);
                         } else {
@@ -1571,7 +1583,7 @@ final class LineTrial {
                                 + " len=" + (fb == null ? -1 : fb.length()) + " urlLen=" + url.length());
                         long bps = url.length() > 0 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
-                            sLastBps.put("pikpak", bps);
+                            sLastBps.put("pikpak", bps); sLastBpsAt.put("pikpak", System.currentTimeMillis());
                             RouteStats.record(ctx, "pikpak", bps, 1000L, true);
                             android.util.Log.i("LineTrial", "pikpak speed bps=" + bps);
                         } else {
