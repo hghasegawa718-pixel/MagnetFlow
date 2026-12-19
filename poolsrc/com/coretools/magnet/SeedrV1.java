@@ -93,6 +93,23 @@ public final class SeedrV1 {
             }
             Log.i(TAG, "[seedr-v1] 云端文件夹=" + folderId);
 
+            // 实测：seedr 刚建好文件夹时里面常常只有那个 262KB 的 BitComet padding 文件，
+            // 其它文件还在云转存；此时选文件必然挑到 padding 文件。等出现非 padding 文件再选。
+            try {
+                long wdl = System.currentTimeMillis() + 180000L;
+                while (System.currentTimeMillis() < wdl) {
+                    org.json.JSONArray fs = listFiles(token, folderId);
+                    boolean hasReal = false;
+                    if (fs != null) for (int i = 0; i < fs.length(); i++) {
+                        org.json.JSONObject f = fs.optJSONObject(i);
+                        if (f == null) continue;
+                        String fn0 = f.optString("name", "");
+                        if (fn0.length() > 0 && !fn0.contains("padding_file")) { hasReal = true; break; }
+                    }
+                    if (hasReal) break;
+                    Thread.sleep(5000);
+                }
+            } catch (Throwable ignore) { }
             String fileId = findLargestFile(token, folderId);
             if (fileId == null) {
                 Log.w(TAG, "[seedr-v1] 文件夹里没有文件");
@@ -445,6 +462,9 @@ public final class SeedrV1 {
                 String nm = f.optString("name", "");
                 if (nm.toLowerCase().endsWith(".jpg") || nm.toLowerCase().endsWith(".png")) {
                     continue;   // 跳过封面图
+                }
+                if (nm.contains("padding_file")) {
+                    continue;   // 跳过 BitComet 占位文件（262KB，会抢成最大文件）
                 }
                 if (sz > best) {
                     best = sz;
