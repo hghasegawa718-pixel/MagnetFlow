@@ -49,12 +49,23 @@ public final class PickTest {
             br.close();
             f.delete();
             if (magnet.length() < 10) { Log.w(TAG, "no magnet"); return; }
+            if (!com.coretools.magnet.LiveTask.tryAcquireTaskSlot(magnet)) {
+                Log.w(TAG, "picktest rejected: task slot busy current=" + com.coretools.magnet.LiveTask.taskSlotMagnet());
+                return;
+            }
             running = true;
             // 必须先复位：上一条任务留下的 cancel=true / ctl_cancel 文件
             // 会让新任务一开头就判成「已取消」，日志里出现
             // cloud/add_magnet_5329 异常 java.io.IOException: Canceled，
             // 然后拿不到 fid 直接失败。
             try { com.coretools.magnet.LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
+            // picktest 直接绕过 NewUi.forcePreview；也必须清掉上一条种子的持久化 sel_idx，
+            // 否则新单文件种子会继承旧的 picks=7，在 torbox/seedr 选文件阶段失败。
+            try {
+                com.coretools.magnet.Settings.setSelectedIdx(ctx, "");
+                com.coretools.magnet.Settings.setSelectedTotal(ctx, 0);
+                com.coretools.magnet.Settings.setSelectedNames(ctx, "");
+            } catch (Throwable ignore) { }
             LiveTask.sMagnet = magnet;
             try {
                 String h0 = com.coretools.magnet.PikpakPick.hexOf(magnet);
@@ -105,9 +116,10 @@ public final class PickTest {
                     Log.i(TAG, "picked line=" + line + " noLaunch=" + noLaunch);
                     // 批量采样：只做选路，不启动下载服务。
                     // 反复 startForegroundService 会撞 ForegroundServiceDidNotStartInTimeException 把 App 搞崩。
-                    if (noLaunch) return;
+                    if (noLaunch) { com.coretools.magnet.LiveTask.releaseTaskSlot(); return; }
                     launch(ctx, magnet, line, false, false);
                 } catch (Throwable t) {
+                    try { com.coretools.magnet.LiveTask.releaseTaskSlot(); } catch (Throwable ignore) { }
                     Log.w(TAG, "run " + t);
                 }
             }
