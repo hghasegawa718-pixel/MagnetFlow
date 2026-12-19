@@ -23,6 +23,8 @@ public final class LiveTask {
     private static final java.util.concurrent.atomic.AtomicBoolean TASK_SLOT =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private static volatile String taskSlotMagnet = "";
+    // start() 为恢复/新任务先调用旧 finish() 清理 live 状态；这次内部清理不能释放新抢到的槽。
+    private static volatile boolean suppressSlotRelease = false;
 
     /** 在 startMagnet 入口抢占唯一任务槽；路由/云端解析/下载全生命周期占用。 */
     public static boolean tryAcquireTaskSlot(String magnet) {
@@ -378,8 +380,10 @@ public final class LiveTask {
                 }
             }
         } catch (Throwable ignore) { }
-        // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务
-        finish();
+        // 新任务开始前先把上一个收掉：engine.download 有时不返回，不能让旧状态压住新任务。
+        // 这是内部清理，不能释放刚在 NewUi 入口抢到的唯一槽。
+        suppressSlotRelease = true;
+        try { finish(); } finally { suppressSlotRelease = false; }
         finished = false;
         startAt = System.currentTimeMillis();
         cancel = false;
@@ -601,6 +605,6 @@ public final class LiveTask {
         try {
             if (appCtx != null) com.coretools.magnet.CloudCleanup.run(appCtx);
         } catch (Throwable ignore) { }
-        releaseTaskSlot();
+        if (!suppressSlotRelease) releaseTaskSlot();
     }
 }

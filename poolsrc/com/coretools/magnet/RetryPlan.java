@@ -106,6 +106,8 @@ public final class RetryPlan {
             }
         } catch (Throwable ignore) { }
         Log.w(TAG, "ALL LINES EXHAUSTED");
+        // 全线路失败也必须释放 LiveTask 的唯一槽，否则下一条磁力会永久提示上一条仍在运行。
+        try { LiveTask.releaseTaskSlot(); } catch (Throwable ignore) { }
         // 用户报“选中迅雷卡半天然后任务卡片不见了”：全线路失败后留一张失败卡片，
         // 别再让任务从列表里凭空消失（LiveTask.finish 会删 live.json）。
         try {
