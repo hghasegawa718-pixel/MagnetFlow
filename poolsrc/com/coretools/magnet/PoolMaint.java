@@ -897,8 +897,20 @@ public final class PoolMaint {
             r.note = "http=200 plan=" + plan;
             try {
                 Http m = get0("https://api.torbox.app/v1/api/torrents/mylist?bypass_cache=true", at, null);
+                // 实测：user/me?settings=true 返回 200 的 token，createtorrent 却是 401 BAD_TOKEN /
+                // 429 COOLDOWN_LIMIT（选路还报试提交 OK 848ms）→ 体检拿 mylist 再验一次真可用性
+                if (m != null && (m.code == 401 || m.code == 403)) {
+                    r.ok = false; r.note += " mylist=BAD_TOKEN(http=" + m.code + ")";
+                    return r;
+                }
                 if (m != null && m.code == 200) {
-                    org.json.JSONArray da = new JSONObject(m.body).optJSONArray("data");
+                    JSONObject mj = new JSONObject(m.body);
+                    if (!mj.optBoolean("success", true)) {
+                        r.ok = false;
+                        r.note += " mylist=" + mj.optString("error") + " " + String.valueOf(mj.optString("detail")).substring(0, Math.min(40, mj.optString("detail").length()));
+                        return r;
+                    }
+                    org.json.JSONArray da = mj.optJSONArray("data");
                     r.note += " cloud=" + (da == null ? 0 : da.length());
                 }
             } catch (Throwable ignore) { }

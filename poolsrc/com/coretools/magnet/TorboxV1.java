@@ -54,6 +54,15 @@ public final class TorboxV1 {
                 Log.w(TAG, "[torbox-v1] 号池里没有 token");
                 return false;
             }
+            // 实测：池里 64 个 token 前面 32 个都是 BAD_TOKEN/COOLDOWN，要翻到 #32 才有可用号。
+            // 把上次可用的提前、上次失败的排后，避免每次下载都空转 30 多次请求。
+            try {
+                if (sGoodToken != null && tokens.remove(sGoodToken)) tokens.add(0, sGoodToken);
+                java.util.List<String> ok = new java.util.ArrayList<String>();
+                for (String tt : tokens) if (!sBadTokens.contains(tt)) ok.add(tt);
+                for (String tt : tokens) if (sBadTokens.contains(tt)) ok.add(tt);
+                tokens = ok;
+            } catch (Throwable ignore) { }
             // 号池第一个常常是失效的旧号（BAD_TOKEN），要逐个试到能用的为止，
             // 否则永远卡在第一个死号上。
             String token = null;
@@ -64,7 +73,10 @@ public final class TorboxV1 {
                 torrentId = createTorrent(t, magnet);
                 if (torrentId > 0) {
                     token = t;
+                    sGoodToken = t;
                     Log.i(TAG, "[torbox-v1] token#" + i + " 可用");
+                } else {
+                    sBadTokens.add(t);
                 }
             }
             if (torrentId <= 0) {
@@ -213,6 +225,11 @@ public final class TorboxV1 {
     }
 
     @SuppressWarnings("unchecked")
+    /** 上次可用的 token / 上次失败的 token（进程内）——省掉每次翻 30 多个死号。 */
+    private static volatile String sGoodToken = null;
+    private static final java.util.Set<String> sBadTokens =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
     private static List<String> allTokens(Object engine) {
         java.util.List<String> out = new java.util.ArrayList<String>();
         try {
