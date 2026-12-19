@@ -83,6 +83,8 @@ final class LineTrial {
 
     /** 试提交成功（有 bps 的那个）seedr 账号邮箱：下载阶段优先复用它，避免又轮到一个 413 号 */
     public static volatile String sSeedrBestEmail = "";
+    /** pikpak 试提交等云端任务到 COMPLETE 的那个账号邮箱：下载阶段优先复用，避免换个号又提交成 RUNNING */
+    public static volatile String sPikpakBestEmail = "";
     static final java.util.Map<String, String> sTok = new java.util.concurrent.ConcurrentHashMap<String, String>();
     static final java.util.Map<String, Long> sTid = new java.util.concurrent.ConcurrentHashMap<String, Long>();
 
@@ -696,7 +698,10 @@ final class LineTrial {
             tried++;
             Result r = pikpakOne(ctx, t, magnet);
             if (r == null) continue;
-            if (r.ok) return r;
+            if (r.ok) {
+                sPikpakBestEmail = a.get("email") == null ? "" : a.get("email");
+                return r;
+            }
             last = r;
             if ("temp".equals(r.kind) && r.reason != null && r.reason.contains("未完成")) {
                 return r;   // 种子级：云端没缓存，换号也一样，别每个号各等 30 秒

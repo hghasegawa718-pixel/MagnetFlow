@@ -86,6 +86,17 @@ public final class PikpakPick {
                     cancelWhy = "";
                     String[][] sess = sessions(ctx);
                     if (sess == null || sess.length == 0) { l.onError("pikpak 号池没有可用账号"); return; }
+                    // 试提交阶段等到了 PHASE_TYPE_COMPLETE 的那个号，排最前：下载直接复用它云端的已完成任务，
+                    // 不再换号重新提交（换号会把刚秒传好的任务变成新任务 RUNNING → 200s 超时）。
+                    try {
+                        String best0 = com.coretools.magnet.LineTrial.sPikpakBestEmail;
+                        if (best0 != null && best0.length() > 0) {
+                            java.util.List<String[]> ordP = new java.util.ArrayList<String[]>();
+                            for (String[] o : sess) if (best0.equalsIgnoreCase(o.length > 2 ? o[2] : "")) ordP.add(o);
+                            for (String[] o : sess) if (!(o.length > 2 && best0.equalsIgnoreCase(o[2]))) ordP.add(o);
+                            sess = ordP.toArray(new String[0][]);
+                        }
+                    } catch (Throwable ignore) { }
                     // 先跨账号找「这个种子已经离线完成」的号，直接复用，别再占一份空间
                     String hex = hexOf(magnet);
                     if (hex.length() == 40) {
