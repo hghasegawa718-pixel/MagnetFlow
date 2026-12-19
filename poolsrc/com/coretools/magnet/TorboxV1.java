@@ -56,6 +56,7 @@ public final class TorboxV1 {
             }
             // 实测：池里 64 个 token 前面 32 个都是 BAD_TOKEN/COOLDOWN，要翻到 #32 才有可用号。
             // 把上次可用的提前、上次失败的排后，避免每次下载都空转 30 多次请求。
+            loadTokCache();   // 进程重启后从 SharedPreferences 恢复 good/bad
             try {
                 if (sGoodToken != null && tokens.remove(sGoodToken)) tokens.add(0, sGoodToken);
                 java.util.List<String> ok = new java.util.ArrayList<String>();
@@ -74,9 +75,12 @@ public final class TorboxV1 {
                 if (torrentId > 0) {
                     token = t;
                     sGoodToken = t;
+                    sBadTokens.remove(t);
+                    saveTokCache();
                     Log.i(TAG, "[torbox-v1] token#" + i + " 可用");
                 } else {
                     sBadTokens.add(t);
+                    saveTokCache();
                 }
             }
             if (torrentId <= 0) {
@@ -229,6 +233,45 @@ public final class TorboxV1 {
     private static volatile String sGoodToken = null;
     private static final java.util.Set<String> sBadTokens =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    private static android.content.SharedPreferences tokPrefs() {
+        try {
+            android.content.Context c = com.coretools.magnet.LiveTask.appCtx;
+            if (c == null) return null;
+            return c.getSharedPreferences("torbox_tokcache", 0);
+        } catch (Throwable t) { return null; }
+    }
+
+    /** 进程重启后恢复：上次可用的 token + 上次失败的 token 列表。 */
+    private static void loadTokCache() {
+        try {
+            android.content.SharedPreferences sp = tokPrefs();
+            if (sp == null) return;
+            if (sGoodToken == null) {
+                String g = sp.getString("good", "");
+                if (g != null && g.length() > 40) sGoodToken = g;
+            }
+            String bad = sp.getString("bad", "");
+            if (bad != null && bad.length() > 0) {
+                for (String b : bad.split("\n")) if (b != null && b.length() > 40) sBadTokens.add(b);
+            }
+        } catch (Throwable ignore) { }
+    }
+
+    private static void saveTokCache() {
+        try {
+            android.content.SharedPreferences sp = tokPrefs();
+            if (sp == null) return;
+            StringBuilder sb = new StringBuilder();
+            for (String b : sBadTokens) {
+                if (b == null || b.length() < 40) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(b);
+            }
+            sp.edit().putString("good", sGoodToken == null ? "" : sGoodToken)
+                    .putString("bad", sb.toString()).apply();
+        } catch (Throwable ignore) { }
+    }
 
     private static List<String> allTokens(Object engine) {
         java.util.List<String> out = new java.util.ArrayList<String>();
