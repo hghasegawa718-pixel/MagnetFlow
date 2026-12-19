@@ -617,6 +617,7 @@ final class LineTrial {
                         long bps = url.length() > 10 ? rangeSpeed(url) : 0L;
                         if (bps > 0) {
                             RouteStats.record(ctx, "torbox", bps, 1000L, true);
+                            sLastBps.put("torbox", bps);   // 选路 note 的「直链实测 x MB/s」靠 lastSpeed 读这张表
                             android.util.Log.i("LineTrial", "torbox speed bps=" + bps);
                         } else {
                             android.util.Log.i("LineTrial", "torbox speed probe no link/no data");
@@ -1288,6 +1289,13 @@ final class LineTrial {
         if (low.contains("\"error_code\":36001") || low.contains("param error")) {
             r.kind = "temp";
             r.reason = "接口 Param error(36001)";
+            return;
+        }
+        // 36028 Magnet cannot be parsed：terabox 对相当多磁力就是解析不了（新磁力几乎必中），
+        // 不代表种子是死种 → 归 temp，别把整条 terabox 线以“死种”名义丢掉
+        if (low.contains("36028") || low.contains("magnet cannot be parsed")) {
+            r.kind = "temp";
+            r.reason = "磁力解析失败(36028 Magnet cannot be parsed)";
             return;
         }
         // 限流/冷却/每日限额 ≠ 死种 —— 只是暂时不可用，线路仍应可选
