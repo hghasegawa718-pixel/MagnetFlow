@@ -567,7 +567,7 @@ public final class LiveTask {
         // listRunning() 会一直把已结束的任务当成「下载中」渲染出来。
         try {
             ensureCtx();
-            if (appCtx != null) com.coretools.magnet.TaskStore.clearRunning(appCtx);
+            if (appCtx != null) com.coretools.magnet.TaskStore.endTask(appCtx);
         } catch (Throwable ignore) { }
         // 任务收尾时扫掉下载目录里的空壳目录（多文件种子取消/失败会留下）。
         try {
