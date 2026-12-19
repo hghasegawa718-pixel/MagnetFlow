@@ -619,7 +619,15 @@ public final class LiveTask {
         // 任务收尾后自动跑一次兜底清理：清理逻辑里「下载中跳过」的守卫此时已放行，
         // 把残留的云端文件清干净（cilizhai 除外）。
         try {
-            if (appCtx != null) com.coretools.magnet.CloudCleanup.run(appCtx);
+            final android.content.Context cc = appCtx;
+            if (cc != null) {
+                // 云端清理包含多线路 HTTP 请求，不能同步跑在 MainActivity$5/router-watch 上。
+                // LiveTask.start -> finish 的内部清理若阻塞，连 probeAll 都不会开始，表现就是“探测卡死”。
+                new Thread(new Runnable() { public void run() {
+                    try { com.coretools.magnet.CloudCleanup.run(cc); }
+                    catch (Throwable t) { android.util.Log.w("CloudPurge", "async cleanup " + t); }
+                }}, "cloud-cleanup-finish").start();
+            }
         } catch (Throwable ignore) { }
         if (!suppressSlotRelease) releaseTaskSlot();
     }
