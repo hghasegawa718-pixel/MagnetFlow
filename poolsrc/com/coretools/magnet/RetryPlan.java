@@ -114,7 +114,14 @@ public final class RetryPlan {
             if (ctx != null) {
                 String nm = LiveTask.name;
                 if (nm == null || nm.length() == 0) nm = "磁力任务";
-                TaskStore.addFailed(ctx, "磁力", nm, "9 条线路都没下成（可能死种/无源）");
+                String detail = "9 条线路都没下成（可能死种/无源）";
+                if (lastFailLine != null && lastFailLine.length() > 0) {
+                    detail += "；最后失败线路=" + lastFailLine;
+                    if (lastFailMsg != null && lastFailMsg.length() > 0) {
+                        detail += "：" + lastFailMsg.substring(0, Math.min(120, lastFailMsg.length()));
+                    }
+                }
+                TaskStore.addFailed(ctx, "磁力", nm, detail);
             }
         } catch (Throwable ignore) { }
         // 停掉挂死的服务：否则 running 永远 true，新任务只会进 pending 静默排队
