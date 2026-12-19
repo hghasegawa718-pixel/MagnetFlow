@@ -2407,6 +2407,30 @@ public final class NewUi {
         return null;
     }
 
+    /** 失效的 MediaStore 行：对磁盘上的文件重新 scan 拿到新 uri，再 ACTION_VIEW。 */
+    private static void scanAndOpen(final Activity act, final java.io.File f, final String name) {
+        try {
+            android.media.MediaScannerConnection.scanFile(act,
+                    new String[]{f.getAbsolutePath()}, new String[]{mimeOf(name)},
+                    new android.media.MediaScannerConnection.OnScanCompletedListener() {
+                        public void onScanCompleted(String path, final android.net.Uri uri) {
+                            if (uri == null) { toast(act, "扫描失败，打不开该文件"); return; }
+                            act.runOnUiThread(new Runnable() {
+                                public void run() {
+                                    try {
+                                        android.content.Intent it = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                                        it.setDataAndType(uri, mimeOf(name));
+                                        it.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                                | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        act.startActivity(it);
+                                    } catch (Throwable t) { toast(act, "没有能打开该文件的应用"); }
+                                }
+                            });
+                        }
+                    });
+        } catch (Throwable t) { toast(act, "扫描失败"); }
+    }
+
     private static void openTask(Activity act, String uri, String name) {
         try {
             if (uri == null || uri.length() == 0) { toast(act, "没有可打开的文件地址"); return; }
@@ -2422,6 +2446,11 @@ public final class NewUi {
                     if (cur != null) try { cur.close(); } catch (Throwable ignore) { }
                 }
                 if (!alive) {
+                    // 旧 MediaStore 行没了：先看文件还在不在 Download/CoreTools/<name>，在就重新扫描登记再打开
+                    java.io.File f = new java.io.File(new java.io.File(
+                            android.os.Environment.getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DOWNLOADS), "CoreTools"), name);
+                    if (f.exists() && f.length() > 0) { scanAndOpen(act, f, name); return; }
                     String nu = findDownloadUri(act, name);
                     if (nu != null) uri = nu;
                     else { toast(act, "文件记录已失效，MediaStore 里也没找到"); return; }
