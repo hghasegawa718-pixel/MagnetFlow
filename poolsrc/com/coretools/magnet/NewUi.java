@@ -2388,9 +2388,45 @@ public final class NewUi {
         } catch (Throwable t) { toast(act, "没有文件管理器能打开该目录"); }
     }
 
+    /** 按显示名在 MediaStore Downloads 里重查 uri（旧 uri 失效时用）。 */
+    private static String findDownloadUri(Activity act, String name) {
+        if (name == null || name.length() == 0) return null;
+        android.database.Cursor c = null;
+        try {
+            android.net.Uri col = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            c = act.getContentResolver().query(col,
+                    new String[]{android.provider.MediaStore.Downloads._ID},
+                    android.provider.MediaStore.Downloads.DISPLAY_NAME + "=?",
+                    new String[]{name}, null);
+            if (c != null && c.moveToFirst()) {
+                return android.content.ContentUris.withAppendedId(col, c.getLong(0)).toString();
+            }
+        } catch (Throwable ignore) { } finally {
+            if (c != null) try { c.close(); } catch (Throwable ignore) { }
+        }
+        return null;
+    }
+
     private static void openTask(Activity act, String uri, String name) {
         try {
             if (uri == null || uri.length() == 0) { toast(act, "没有可打开的文件地址"); return; }
+            // 旧记录里的 content://media/external/downloads/<id> 可能已失效（MediaStore 行被删/变），
+            // 直接 ACTION_VIEW 播放器拿不到就秒退 → 表现为“点了打不开”。先验活，失效就按文件名回查新 uri。
+            if (uri.startsWith("content://")) {
+                boolean alive = false;
+                android.database.Cursor cur = null;
+                try {
+                    cur = act.getContentResolver().query(android.net.Uri.parse(uri), new String[]{"_id"}, null, null, null);
+                    alive = cur != null && cur.moveToFirst();
+                } catch (Throwable ignore) { } finally {
+                    if (cur != null) try { cur.close(); } catch (Throwable ignore) { }
+                }
+                if (!alive) {
+                    String nu = findDownloadUri(act, name);
+                    if (nu != null) uri = nu;
+                    else { toast(act, "文件记录已失效，MediaStore 里也没找到"); return; }
+                }
+            }
             android.content.Intent it = new android.content.Intent(android.content.Intent.ACTION_VIEW);
             it.setDataAndType(android.net.Uri.parse(uri), mimeOf(name));
             it.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
