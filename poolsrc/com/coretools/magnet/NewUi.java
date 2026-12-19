@@ -2130,6 +2130,14 @@ public final class NewUi {
             toast(act, "需要 magnet 链接或 40 位 infohash");
             return;
         }
+        // LiveTask/live.json/DownloadService 是全局单例：第二条磁力并发提交会覆盖第一条，
+        // 造成 picked 线路与实际任务串线、卡片丢失、云端清理错对象。整个生命周期只允许一条。
+        if (!LiveTask.tryAcquireTaskSlot(magnet)) {
+            String cur = LiveTask.taskSlotMagnet();
+            toast(act, "上一条磁力仍在解析/下载，请等它结束" + (cur.length() > 0 ? "后再提交" : ""));
+            SubmitLog.log("startMagnet rejected task slot busy current=" + SubmitLog.shortOf(cur));
+            return;
+        }
         LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
         // 新任务提交：线路标签先回到“选路中”。不能放在 LiveTask.start 里——
         // Pikpak 重试/解析中途也会调 LiveTask.start("N 个文件")，那会把正在
@@ -2169,6 +2177,8 @@ public final class NewUi {
             toast(act, "开始探测线路…");
             SubmitLog.log("startMagnet invoked ok");
         } catch (Throwable t) {
+            // 还没进入 DownloadService 就失败时，释放槽，允许下一条任务重试。
+            LiveTask.releaseTaskSlot();
             SubmitLog.log("startMagnet ex " + t);
             toast(act, "启动失败: " + t.getClass().getSimpleName());
         }

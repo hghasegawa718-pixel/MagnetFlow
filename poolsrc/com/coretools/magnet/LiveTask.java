@@ -19,6 +19,30 @@ public final class LiveTask {
     public static volatile boolean paused;
     /** 已收尾标记：finish 后置 true，progress/stage 不再更新；新任务 start 会清零。 */
     public static volatile boolean finished;
+    /** 全局下载服务只有一份 LiveTask/live.json：禁止第二条磁力覆盖第一条。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean TASK_SLOT =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile String taskSlotMagnet = "";
+
+    /** 在 startMagnet 入口抢占唯一任务槽；路由/云端解析/下载全生命周期占用。 */
+    public static boolean tryAcquireTaskSlot(String magnet) {
+        if (TASK_SLOT.compareAndSet(false, true)) {
+            taskSlotMagnet = magnet == null ? "" : magnet;
+            android.util.Log.i("LiveTask", "task slot acquired " + taskSlotMagnet);
+            return true;
+        }
+        android.util.Log.w("LiveTask", "task slot busy current=" + taskSlotMagnet);
+        return false;
+    }
+
+    public static void releaseTaskSlot() {
+        taskSlotMagnet = "";
+        TASK_SLOT.set(false);
+        android.util.Log.i("LiveTask", "task slot released");
+    }
+
+    public static boolean taskSlotBusy() { return TASK_SLOT.get(); }
+    public static String taskSlotMagnet() { return taskSlotMagnet; }
 
     private LiveTask() { }
 
@@ -577,5 +601,6 @@ public final class LiveTask {
         try {
             if (appCtx != null) com.coretools.magnet.CloudCleanup.run(appCtx);
         } catch (Throwable ignore) { }
+        releaseTaskSlot();
     }
 }
