@@ -307,78 +307,87 @@ final class LineTrial {
 
     // ---------- seedr ----------
     private static Result seedr(Context ctx, String magnet) throws Exception {
-        String tok = firstToken(ctx, "seedr_accounts.jsonl", "token");
-        if (tok == null) {
-            // seedr 账号文件只有 email/password（没有 token）→ 用 SeedrV1.login 换一个
-            String em = firstToken(ctx, "seedr_accounts.jsonl", "email");
-            String pw = firstToken(ctx, "seedr_accounts.jsonl", "password");
-            if (em != null && pw != null) {
+        // 账号轮换：之前只用第一个号，某个号 queue_full/空间满 → 直接判 seedr 无号可用，
+        // 但 poolstatus 还显示 4/4。改为逐个号试，queue_full 换下一个。
+        java.util.List<String[]> accs = new java.util.ArrayList<String[]>();
+        try {
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "accounts/seedr_accounts.jsonl");
+            if (f.exists()) {
+                java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+                String ln;
+                while ((ln = br.readLine()) != null) {
+                    ln = ln.trim();
+                    if (ln.length() < 2) continue;
+                    try {
+                        JSONObject o = new JSONObject(ln);
+                        String em = o.optString("email", o.optString("username", ""));
+                        String pw = o.optString("password", o.optString("pass", ""));
+                        String tk = o.optString("token", o.optString("access_token", ""));
+                        if (em.length() > 0 || tk.length() > 10) accs.add(new String[]{em, pw, tk});
+                    } catch (Throwable ignore) { }
+                }
+                br.close();
+            }
+        } catch (Throwable ignore) { }
+        try {
+            Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
+            java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class)
+                    .invoke(null, ctx);
+            java.util.List<?> sr = pool == null ? null : (java.util.List<?>) pool.get("seedr");
+            if (sr != null) for (Object o : sr) {
+                if (!(o instanceof java.util.Map)) continue;
+                java.util.Map<?, ?> mm = (java.util.Map<?, ?>) o;
+                String em = String.valueOf(mm.get("username") == null ? mm.get("email") : mm.get("username"));
+                String pw = String.valueOf(mm.get("password"));
+                String tk = mm.get("token") == null ? "" : String.valueOf(mm.get("token"));
+                accs.add(new String[]{em, pw, tk});
+            }
+        } catch (Throwable ignore) { }
+        if (accs.isEmpty()) return null;
+        Result last = null;
+        for (int ai = 0; ai < accs.size() && ai < 6; ai++) {
+            String[] acc = accs.get(ai);
+            String tok = acc[2];
+            if (tok == null || tok.length() < 10) {
                 try {
                     Class<?> c = Class.forName("com.coretools.magnet.SeedrV1");
                     java.lang.reflect.Method m = c.getDeclaredMethod("login", String.class, String.class);
                     m.setAccessible(true);
-                    tok = (String) m.invoke(null, em, pw);
+                    tok = (String) m.invoke(null, acc[0], acc[1]);
                 } catch (Throwable t) { Log.w(TAG, "seedr login " + t); }
             }
+            if (tok == null || tok.length() < 10) continue;
+            Result r = new Result(); long t0 = System.currentTimeMillis();
+            String body = "torrent_magnet=" + enc(magnet) + "&folder_id=0";
+            String resp = postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
+                    + enc(tok) + "&func=add_torrent", body, null);
+            r.ms = System.currentTimeMillis() - t0;
+            android.util.Log.i("LineTrial", "seedr[" + ai + "] resp="
+                    + (resp == null ? "null" : resp.substring(0, Math.min(300, resp.length()))));
+            if (resp == null) { r.kind = "error"; r.reason = "no resp"; last = r; continue; }
+            JSONObject j = new JSONObject(resp);
+            long id = j.optLong("user_torrent_id", -1);
+            JSONObject wt = j.optJSONObject("wt");
+            if (id <= 0 && wt != null) id = wt.optLong("id", -1);
+            String rp = j.optString("reason_phrase", "");
+            boolean noSpace = rp.toLowerCase().contains("wishlist")
+                    || rp.toLowerCase().contains("not_enough_space")
+                    || rp.toLowerCase().contains("no_space");
+            r.ok = id > 0 && !noSpace && (j.optBoolean("success", false) || wt != null);
+            if (r.ok) {
+                sTok.put("seedr", tok);
+                sTid.put("seedr", id);
+                try { speedProbeSeedr(ctx, tok, magnet, id); } catch (Throwable ignore) { }
+                return r;
+            }
+            if (noSpace) {
+                r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种";
+                if (tok != null) markCool(ctx, "seedr", tok);
+            } else classify(r, resp);
+            last = r;
         }
-        if (tok == null) {
-            // 文件里没号（设备上 files/accounts/seedr_accounts.jsonl 不存在）→ 用 CredentialLoader
-            // 的 seedr 池（体检读的就是它）。之前这里直接 return null，seedr 的试提交/测速从没跑过。
-            try {
-                Class<?> cl = Class.forName("com.coretools.magnet.cred.CredentialLoader");
-                java.util.Map<?, ?> pool = (java.util.Map<?, ?>) cl.getMethod("loadPool", Context.class)
-                        .invoke(null, ctx);
-                java.util.List<?> sr = pool == null ? null : (java.util.List<?>) pool.get("seedr");
-                if (sr != null && !sr.isEmpty()) {
-                    Object o = sr.get(0);
-                    if (o instanceof java.util.Map) {
-                        java.util.Map<?, ?> mm = (java.util.Map<?, ?>) o;
-                        Object tv = mm.get("token");
-                        if (tv != null && String.valueOf(tv).length() >= 10) tok = String.valueOf(tv);
-                        if (tok == null) {
-                            String em = String.valueOf(mm.get("username"));
-                            String pw = String.valueOf(mm.get("password"));
-                            Class<?> c = Class.forName("com.coretools.magnet.SeedrV1");
-                            java.lang.reflect.Method m = c.getDeclaredMethod("login", String.class, String.class);
-                            m.setAccessible(true);
-                            tok = (String) m.invoke(null, em, pw);
-                        }
-                    }
-                }
-            } catch (Throwable t) { Log.w(TAG, "seedr pool fallback " + t); }
-        }
-        if (tok == null) return null;
-        Result r = new Result(); long t0 = System.currentTimeMillis();
-        String body = "torrent_magnet=" + enc(magnet) + "&folder_id=0";
-        // Seedr 官方 V1（oauth_test/resource.php），旧的 /api/v0.1/func= 已 404
-        String resp = postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
-                + enc(tok) + "&func=add_torrent", body, null);
-        r.ms = System.currentTimeMillis() - t0;
-        android.util.Log.i("LineTrial", "seedr resp=" + (resp == null ? "null" : resp.substring(0, Math.min(600, resp.length()))));
-        if (resp == null) { r.kind = "error"; r.reason = "no resp"; return r; }
-        JSONObject j = new JSONObject(resp);
-        long id = j.optLong("user_torrent_id", -1);
-        android.util.Log.i("LineTrial", "seedr keys=" + j.keys().hasNext()
-                + " success=" + j.optBoolean("success", false) + " utid=" + id
-                + " wt=" + (j.optJSONObject("wt") != null));
-        // 新版返回 {"wt":{...id...}}（没有 success/user_torrent_id）→ 认 wt.id 为受理成功
-        JSONObject wt = j.optJSONObject("wt");
-        if (id <= 0 && wt != null) id = wt.optLong("id", -1);
-        // 「not_enough_space_added_to_wishlist」= 账号空间不够，只进了心愿单，实际下不了。
-        String rp = j.optString("reason_phrase", "");
-        boolean noSpace = rp.toLowerCase().contains("wishlist")
-                || rp.toLowerCase().contains("not_enough_space")
-                || rp.toLowerCase().contains("no_space");
-        r.ok = id > 0 && !noSpace && (j.optBoolean("success", false) || wt != null);
-        if (r.ok) {
-            sTok.put("seedr", tok);
-            sTid.put("seedr", id);
-            try { speedProbeSeedr(ctx, tok, magnet, id); } catch (Throwable ignore) { }
-        } else {
-            if (noSpace) { r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种"; if (tok != null) markCool(ctx, "seedr", tok); }
-            else classify(r, resp);
-        }
-        return r;
+        return last;
     }
 
     /** seedr 试提交成功后异步测速：等转存→找最大文件→fetch_file 直链→Range 2MB→bps→删 torrent。 */
