@@ -368,8 +368,13 @@ public class TeraboxEngine implements LineEngine {
             if (!isEmpty(realBase)) {
                 com.coretools.magnet.TaskStore.noteName(target.getName(), realBase);
                 com.coretools.magnet.LiveTask.setName(realBase);
-                File renamed = new File(target.getParentFile(), realBase);
-                if (target.getParentFile() != null) {
+                // target 可能是 dl-<hash> 目录：重命名后的真名文件要放进这个目录里；
+                // 原来写 getParentFile() → 文件落到了 downloads 根、而 onDone 传的是 dl 目录，
+                // TaskStore.addFile(findBiggest(空目录)) → "addFile skip … size=0" 没入库。
+                File renamed = target.isDirectory()
+                        ? new File(target, realBase)
+                        : new File(target.getParentFile(), realBase);
+                if (target.isDirectory() || target.getParentFile() != null) {
                     target = renamed;
                 }
             } else {
