@@ -814,19 +814,29 @@ public final class NewUi {
                                     .setMessage("同时删除对应的已下载文件（不可恢复）")
                                     .setPositiveButton("删除", new android.content.DialogInterface.OnClickListener() {
                                         public void onClick(android.content.DialogInterface d, int w) {
-                                            java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
-                                            int n = 0;
-                                            for (org.json.JSONObject c : cur) {
-                                                long t = c.optLong("ts", 0);
-                                                if (!sPicked.contains(t)) continue;
-                                                TaskStore.remove(act, t, c.optString("name", ""));
-                                                deleteFileFor(act, c.optString("uri", ""), c.optString("name", ""));
-                                                n++;
-                                            }
+                                            // 删文件（MediaStore delete/IO）放后台线程：同步做在主线程时
+                                            // 确认弹窗会在 onClick 返回前一直不消失（用户报“点删除要等很久弹窗才走”）
+                                            final java.util.Set<Long> pick = new java.util.HashSet<Long>(sPicked);
                                             sPicked.clear();
                                             sMulti = false;
-                                            if (sRefresh != null) sRefresh.run();
-                                            toast(act, "已删除 " + n + " 条");
+                                            new Thread(new Runnable() {
+                                                public void run() {
+                                                    java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
+                                                    int n = 0;
+                                                    for (org.json.JSONObject c : cur) {
+                                                        long t = c.optLong("ts", 0);
+                                                        if (!pick.contains(t)) continue;
+                                                        TaskStore.remove(act, t, c.optString("name", ""));
+                                                        deleteFileFor(act, c.optString("uri", ""), c.optString("name", ""));
+                                                        n++;
+                                                    }
+                                                    final int nn = n;
+                                                    UI_H.post(new Runnable() { public void run() {
+                                                        if (sRefresh != null) sRefresh.run();
+                                                        toast(act, "已删除 " + nn + " 条");
+                                                    }});
+                                                }
+                                            }, "ui-del").start();
                                         }
                                     })
                                     .setNegativeButton("取消", null)
@@ -843,18 +853,26 @@ public final class NewUi {
                                     .setMessage("只删列表记录，不删除已下载的文件（记录不可恢复）")
                                     .setPositiveButton("仅删记录", new android.content.DialogInterface.OnClickListener() {
                                         public void onClick(android.content.DialogInterface d, int w) {
-                                            java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
-                                            int n = 0;
-                                            for (org.json.JSONObject c : cur) {
-                                                long t = c.optLong("ts", 0);
-                                                if (!sPicked.contains(t)) continue;
-                                                TaskStore.remove(act, t, c.optString("name", ""));
-                                                n++;
-                                            }
+                                            final java.util.Set<Long> pick = new java.util.HashSet<Long>(sPicked);
                                             sPicked.clear();
                                             sMulti = false;
-                                            if (sRefresh != null) sRefresh.run();
-                                            toast(act, "已删记录 " + n + " 条（文件保留）");
+                                            new Thread(new Runnable() {
+                                                public void run() {
+                                                    java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
+                                                    int n = 0;
+                                                    for (org.json.JSONObject c : cur) {
+                                                        long t = c.optLong("ts", 0);
+                                                        if (!pick.contains(t)) continue;
+                                                        TaskStore.remove(act, t, c.optString("name", ""));
+                                                        n++;
+                                                    }
+                                                    final int nn = n;
+                                                    UI_H.post(new Runnable() { public void run() {
+                                                        if (sRefresh != null) sRefresh.run();
+                                                        toast(act, "已删记录 " + nn + " 条（文件保留）");
+                                                    }});
+                                                }
+                                            }, "ui-delrec").start();
                                         }
                                     })
                                     .setNegativeButton("取消", null)
@@ -2386,6 +2404,14 @@ public final class NewUi {
         if (n.endsWith(".mp4")) return "video/mp4";
         if (n.endsWith(".mkv")) return "video/x-matroska";
         if (n.endsWith(".mp3")) return "audio/mpeg";
+        if (n.endsWith(".wmv")) return "video/x-ms-wmv";
+        if (n.endsWith(".mpeg") || n.endsWith(".mpg")) return "video/mpeg";
+        if (n.endsWith(".avi")) return "video/x-msvideo";
+        if (n.endsWith(".flv")) return "video/x-flv";
+        if (n.endsWith(".ts")) return "video/mp2t";
+        if (n.endsWith(".m4v")) return "video/mp4";
+        if (n.endsWith(".mov")) return "video/quicktime";
+        if (n.endsWith(".webm")) return "video/webm";
         if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".pdf")) return "application/pdf";
