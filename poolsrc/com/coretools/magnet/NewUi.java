@@ -1660,6 +1660,14 @@ public final class NewUi {
         final String m = normalizeMagnet(magnetRaw);
         if (m == null) { toast(act, "先填 magnet 或 infohash"); return; }
         SubmitLog.log("forcePreview start " + SubmitLog.shortOf(m));
+        // 新磁力必须清掉上一条种子的文件勾选：sel_idx 是持久化的，
+        // 上一条多文件种子留下 picks=7 会污染 BBB 这种单文件任务，
+        // 造成 torbox 已 createtorrent 成功却报“选中文件不在种子内”。
+        try {
+            Settings.setSelectedIdx(act, "");
+            Settings.setSelectedTotal(act, 0);
+            Settings.setSelectedNames(act, "");
+        } catch (Throwable ignore) { }
         // 新任务开始：清掉上一任务残留的 ctl_cancel/ctl_pause（否则 probeAll 全是
         // LineProbe("skipped")，选路显示"云端不可用"、picked none）
         try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
@@ -3683,7 +3691,8 @@ public final class NewUi {
                 sub = "判死 → 测速 → 选优";
                 // 探测可能跑到 80~120 秒（8 条线路 + pick 决策）；45 秒就自动隐藏会让用户
                 // 只看到任务卡“选路中”而雷达不见了。保持到 5 分钟或选路真正完成。
-                if (showSince > 0 && now - showSince > 300000L) requestHide();
+                if (showSince > 0 && now - showSince > 300000L
+                        && !LiveTask.running && !LiveTask.taskSlotBusy()) requestHide();
             }
 
             // 后台读真实探测快照（RouteSelector2 逐阶段写 routehud.json）
