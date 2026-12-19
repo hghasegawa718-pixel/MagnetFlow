@@ -1100,6 +1100,38 @@ public final class PoolMaint {
                 int freed = sweepSeedrTasks(c);
                 if (freed > 0) r.note += " 清理=" + freed;
                 if (lastSeedrTasks >= 0) r.note += " cloud=" + lastSeedrTasks;
+                // 实测：登录成功 ≠ 能下 —— add_torrent 会 413 容量满。用 account/settings 的
+                // space_used/space_max 判满号（>=95% 就算满，不算 usable → 触发补号）
+                try {
+                    String ck2 = null;
+                    for (java.util.Map.Entry<String, java.util.List<String>> e : c.getHeaderFields().entrySet()) {
+                        if (e.getKey() == null || !"set-cookie".equalsIgnoreCase(e.getKey())) continue;
+                        for (String v : e.getValue()) {
+                            if (v != null) {
+                                int qi = v.indexOf("RSESS_session=");
+                                if (qi >= 0) {
+                                    String part = v.substring(qi);
+                                    int semi = part.indexOf(';');
+                                    ck2 = semi > 0 ? part.substring(0, semi) : part;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ck2 != null) break;
+                    }
+                    if (ck2 != null) {
+                        String st = seedrReq("GET", "/api/v0.1/account/settings", ck2);
+                        if (st != null && st.length() > 0) {
+                            org.json.JSONObject sj = new org.json.JSONObject(st).optJSONObject("account");
+                            if (sj != null) {
+                                long used = sj.optLong("space_used", 0);
+                                long max = sj.optLong("space_max", 0);
+                                r.note += " 空间=" + (used / 1048576) + "/" + (max / 1048576) + "MB";
+                                if (max > 0 && used * 100 / max >= 95) { r.ok = false; r.note += " 空间满"; }
+                            } else r.note += " 空间接口无account";
+                        } else r.note += " 空间接口失败";
+                    } else r.note += " 无RSESS cookie";
+                } catch (Throwable x) { r.note += " 空间检查异常=" + x.getClass().getSimpleName(); }
             }
         } catch (Throwable t) {
             r.unknown = true;
