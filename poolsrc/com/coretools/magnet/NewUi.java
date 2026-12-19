@@ -3526,7 +3526,10 @@ public final class NewUi {
             if (line.length() > 0) lastLine = line;
 
             boolean pickStage = "pick".equals(hudStage) && pickedName.length() > 0;
-            boolean landed = LiveTask.running && (LiveTask.done > 0 || LiveTask.rate > 0);
+            // 下载完成后 running=false、done/rate 被清 → 原来 landed 永远为 false，
+            // 雷达就卡在“等首次落盘…”不收起（11:40 cilizhai 11.9MB 那条已落盘入库仍卡住）。
+            boolean landed = (LiveTask.running && (LiveTask.done > 0 || LiveTask.rate > 0))
+                    || (LiveTask.finished && !LiveTask.cancel);
             // 只要有实际字节/速度就别等 hudStage 走到 "pick" 了：21:27 那轮 hudStage 停在 drop
             // （低清拒收）→ 掉进 else 分支要挂满 5 分钟才隐藏，用户看着“落盘了雷达还不关”。
             if (landed) {

@@ -397,6 +397,7 @@ print('patches ok')
 EOF
 python3 /root/build/sockdl_patch.py
 python3 /root/build/tbreg_patch.py
+python3 /root/build/probeall_patch.py
 cd /root/build
 java -jar APKEditor.jar b -i apke$T -o mg$T.apk 2>&1 | tail -1
 /usr/lib/android-sdk/build-tools/debian/zipalign -f 4 mg$T.apk mg$T-aligned.apk
