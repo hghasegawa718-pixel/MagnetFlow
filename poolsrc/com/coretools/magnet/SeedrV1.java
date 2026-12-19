@@ -257,6 +257,16 @@ public final class SeedrV1 {
         } catch (Throwable t) {
             Log.w(TAG, "[seedr-v1] 读 credPool 失败 " + t);
         }
+        // 优先用试提交测速成功（有 bps）的那个号，避免下载又从 413 号开始轮
+        try {
+            String best = com.coretools.magnet.LineTrial.sSeedrBestEmail;
+            if (best != null && best.length() > 0) {
+                java.util.List<String[]> ordered = new java.util.ArrayList<String[]>();
+                for (String[] c : out) if (best.equalsIgnoreCase(c[0])) ordered.add(c);
+                for (String[] c : out) if (!best.equalsIgnoreCase(c[0])) ordered.add(c);
+                out = ordered;
+            }
+        } catch (Throwable ignore) { }
         return out;
     }
 

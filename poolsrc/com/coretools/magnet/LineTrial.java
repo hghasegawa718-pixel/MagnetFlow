@@ -81,6 +81,8 @@ final class LineTrial {
         return lastSpeed(line);
     }
 
+    /** 试提交成功（有 bps 的那个）seedr 账号邮箱：下载阶段优先复用它，避免又轮到一个 413 号 */
+    public static volatile String sSeedrBestEmail = "";
     static final java.util.Map<String, String> sTok = new java.util.concurrent.ConcurrentHashMap<String, String>();
     static final java.util.Map<String, Long> sTid = new java.util.concurrent.ConcurrentHashMap<String, Long>();
 
@@ -390,6 +392,7 @@ final class LineTrial {
             if (r.ok) {
                 sTok.put("seedr", tok);
                 sTid.put("seedr", id);
+                sSeedrBestEmail = acc[0] == null ? "" : acc[0];
                 try { speedProbeSeedr(ctx, tok, magnet, id); } catch (Throwable ignore) { }
                 return r;
             }
