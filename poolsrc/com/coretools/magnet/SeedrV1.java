@@ -327,6 +327,18 @@ public final class SeedrV1 {
     /** 轮询根目录，找名字等于 infohash 或标题的文件夹。 */
     private static String waitForFolder(String token, String magnet, String hash) {
         long deadline = System.currentTimeMillis() + TRANSFER_TIMEOUT_MS;
+        // seedr 云端文件夹名是磁力 dn（种子名），不是 40 位 infohash。
+        // 以前只按 hash 匹配 → 永远等不到 → 10 分钟超时“没落盘”。
+        String dn = "";
+        try {
+            int di = magnet == null ? -1 : magnet.indexOf("dn=");
+            if (di >= 0) {
+                dn = magnet.substring(di + 3);
+                int amp = dn.indexOf('&');
+                if (amp > 0) dn = dn.substring(0, amp);
+                dn = java.net.URLDecoder.decode(dn, "UTF-8");
+            }
+        } catch (Throwable ignore) { }
         while (System.currentTimeMillis() < deadline) {
             if (com.coretools.magnet.LiveTask.cancelled()) {
                 Log.i(TAG, "[seedr-v1] 用户取消，停止等待");
@@ -344,7 +356,12 @@ public final class SeedrV1 {
                             String nm = f.optString("name", "");
                             long sz = f.optLong("size", 0);
                             if (nm.length() == 0 || sz <= 0) continue;
-                            if (nm.equalsIgnoreCase(hash) || nm.toLowerCase().contains(hash)) {
+                            boolean hit = nm.equalsIgnoreCase(hash) || nm.toLowerCase().contains(hash);
+                            if (!hit && dn != null && dn.length() > 1) {
+                                hit = nm.equalsIgnoreCase(dn) || nm.toLowerCase().contains(dn.toLowerCase());
+                            }
+                            if (hit) {
+                                Log.i(TAG, "[seedr-v1] 云端文件夹命中 " + nm + " id=" + f.optLong("id", 0));
                                 return String.valueOf(f.optLong("id", 0));
                             }
                         }
