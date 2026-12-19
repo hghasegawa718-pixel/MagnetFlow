@@ -366,6 +366,7 @@ public final class TorboxV1 {
     private static JSONObject waitCached(String token, String magnet, long torrentId) {
         long deadline = System.currentTimeMillis() + TRANSFER_TIMEOUT_MS;
         int notFound = 0;
+        int stalled = 0;
         long curId = torrentId;
         while (System.currentTimeMillis() < deadline) {
             if (LiveTask.cancelled()) {
@@ -386,6 +387,19 @@ public final class TorboxV1 {
                         long sz = data.optLong("size", 0);
                         Log.i(TAG, "[torbox-v1] poll state=" + state
                                 + " progress=" + progress + " size=" + sz);
+                        // picked 后长期 stalled(no seeds) 时原逻辑会等满 10 分钟，用户看到“卡死”。
+                        // 连续 12 次（约 60s）无做种就明确失败，让 RetryPlan/失败卡继续处理。
+                        if ("stalled".equalsIgnoreCase(state)
+                                || "stalled (no seeds)".equalsIgnoreCase(state)) {
+                            stalled++;
+                            if (stalled >= 12) {
+                                Log.w(TAG, "[torbox-v1] stalled/no seeds 60s，放弃等待");
+                                RetryPlan.noteFailure("torbox stalled/no seeds");
+                                return null;
+                            }
+                        } else {
+                            stalled = 0;
+                        }
                         if ("cached".equalsIgnoreCase(state)
                                 || "completed".equalsIgnoreCase(state)
                                 || "uploading".equalsIgnoreCase(state)
