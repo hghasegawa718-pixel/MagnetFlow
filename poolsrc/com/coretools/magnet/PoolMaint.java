@@ -1100,6 +1100,12 @@ public final class PoolMaint {
                 int freed = sweepSeedrTasks(c);
                 if (freed > 0) r.note += " 清理=" + freed;
                 if (lastSeedrTasks >= 0) r.note += " cloud=" + lastSeedrTasks;
+                // 实测：账号登录成功、空间也没满，但云端还有未清任务时 add_torrent 返回 413 queue_full。
+                // 这种号不能算 usable，否则 target 被“假满”占着，永远不会触发补号。
+                if (lastSeedrTasks > 0) {
+                    r.ok = false;
+                    r.note += " 队列满(cloud=" + lastSeedrTasks + ")";
+                }
                 // 实测：登录成功 ≠ 能下 —— add_torrent 会 413 容量满。用 account/settings 的
                 // space_used/space_max 判满号（>=95% 就算满，不算 usable → 触发补号）
                 try {
