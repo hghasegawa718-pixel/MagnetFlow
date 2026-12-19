@@ -17,7 +17,7 @@ mv smali/classes/com/coretools/magnet smali/classes/org/magnetflow/app 2>/dev/nu
 grep -rl "com/coretools/magnet" smali 2>/dev/null | xargs -r sed -i 's|com/coretools/magnet|org/magnetflow/app|g' || true
 grep -rl "com\.coretools\.magnet" smali 2>/dev/null | xargs -r sed -i 's|com\.coretools\.magnet|org\.magnetflow\.app|g' || true
 sed -i 's|com\.magnetscope\.flow|org.magnetflow.app|g' AndroidManifest.xml
-sed -i 's|android:versionCode="[0-9]*"|android:versionCode="265"|; s|android:versionName="[^"]*"|android:versionName="27.5"|' AndroidManifest.xml
+sed -i 's|android:versionCode="[0-9]*"|android:versionCode="266"|; s|android:versionName="[^"]*"|android:versionName="27.6"|' AndroidManifest.xml
 sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">磁流 MagnetFlow</string>|' resources/package_1/res/values/strings.xml
 python3 - <<'EOF'
 s = open('AndroidManifest.xml').read()
