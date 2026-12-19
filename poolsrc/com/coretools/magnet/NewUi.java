@@ -983,7 +983,9 @@ public final class NewUi {
                         });
                     } else {
                         row.setOnClickListener(new View.OnClickListener() {
-                            public void onClick(View v) { openTask(act, o.optString("uri", ""), o.optString("name", "")); }
+                            public void onClick(View v) {
+                                openTask(act, o.optString("uri", ""), o.optString("name", ""));
+                            }
                         });
                         final View.OnLongClickListener rowLc = new View.OnLongClickListener() {
                             public boolean onLongClick(View v) {
@@ -2436,6 +2438,7 @@ public final class NewUi {
             if (uri == null || uri.length() == 0) { toast(act, "没有可打开的文件地址"); return; }
             // 旧记录里的 content://media/external/downloads/<id> 可能已失效（MediaStore 行被删/变），
             // 直接 ACTION_VIEW 播放器拿不到就秒退 → 表现为“点了打不开”。先验活，失效就按文件名回查新 uri。
+            SubmitLog.log("openTask uri=" + (uri == null ? "null" : uri.substring(0, Math.min(70, uri.length()))) + " name=" + name);
             if (uri.startsWith("content://")) {
                 boolean alive = false;
                 android.database.Cursor cur = null;
