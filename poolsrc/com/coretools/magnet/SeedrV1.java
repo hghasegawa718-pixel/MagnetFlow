@@ -136,9 +136,14 @@ public final class SeedrV1 {
                 String sn = Settings.selectedNames(LiveTask.appCtx);
                 if (sn != null && sn.length() > 0) {
                     java.util.Set<String> want = new java.util.HashSet<String>();
+                    java.util.Set<Long> wantSz = new java.util.HashSet<Long>();
                     for (String ln : sn.split("\n")) {
-                        String nm = ln.split("\t")[0].trim();
+                        String[] parts = ln.split("\t");
+                        String nm = parts[0].trim();
                         if (nm.length() > 0) want.add(nm);
+                        if (parts.length > 1) {
+                            try { wantSz.add(Long.parseLong(parts[1].trim())); } catch (Throwable ignore) { }
+                        }
                     }
                     for (int i = 0; i < all.length(); i++) {
                         org.json.JSONObject f = all.optJSONObject(i);
@@ -148,7 +153,22 @@ public final class SeedrV1 {
                         String base = sl >= 0 ? fn.substring(sl + 1) : fn;
                         if (want.contains(fn) || want.contains(base)) chosen.add(f);
                     }
-                    if (!chosen.isEmpty()) Log.i(TAG, "[seedr-v1] 按名字匹配选中 " + chosen.size() + " 个文件");
+                    if (chosen.isEmpty() && !wantSz.isEmpty()) {
+                        // 名字对不上（seedr 名字可能被改过/带路径）→ 用大小匹配兜底
+                        for (int i = 0; i < all.length(); i++) {
+                            org.json.JSONObject f = all.optJSONObject(i);
+                            if (f != null && wantSz.contains(f.optLong("size", -1))) chosen.add(f);
+                        }
+                    }
+                    if (chosen.isEmpty()) {
+                        StringBuilder dbg = new StringBuilder();
+                        for (int i = 0; i < all.length() && i < 5; i++) {
+                            org.json.JSONObject f = all.optJSONObject(i);
+                            if (f != null) dbg.append("[seedr name=").append(f.optString("name", ""))
+                                    .append(" sz=").append(f.optLong("size", 0)).append("] ");
+                        }
+                        Log.w(TAG, "[seedr-v1] 名字/大小都没匹配到，回退序号；样本=" + dbg);
+                    } else Log.i(TAG, "[seedr-v1] 匹配选中 " + chosen.size() + " 个文件");
                 }
             } catch (Throwable ignore) { }
             if (chosen.isEmpty()) for (int p : picks) {
