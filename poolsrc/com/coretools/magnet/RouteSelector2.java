@@ -224,7 +224,11 @@ public final class RouteSelector2 {
                     JSONObject rec0 = new JSONObject();
                     try {
                         rec0.put("line", c.line);
-                        rec0.put("drop", "无号可用（" + r.reason + "）");
+                        String rr0 = r.reason == null ? "" : r.reason;
+                        boolean acct = rr0.contains("冷却") || rr0.contains("限流")
+                                || rr0.contains("无号") || rr0.contains("账号")
+                                || rr0.contains("池") || rr0.toLowerCase().contains("token");
+                        rec0.put("drop", (acct ? "无号可用（" : "本次不可用（") + rr0 + "）");
                         dropArr.put(rec0);
                     } catch (Throwable ignore) { }
                     it.remove();
