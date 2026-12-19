@@ -596,6 +596,16 @@ final class LineTrial {
                         if (d == null) continue;
                         String st = d.optString("download_state", "");
                         double pg = d.optDouble("download_progress", 0);
+                        boolean stalled = st.toLowerCase().contains("stalled")
+                                || st.toLowerCase().contains("no seeds")
+                                || st.toLowerCase().contains("no_seed");
+                        // no seeds/stalled 的任务不能贡献测速 bps；否则缓存/旧直链会让它在选路里
+                        // 显示“最快”，但真正重新 createtorrent 时又卡住。
+                        if (stalled) {
+                            android.util.Log.w("LineTrial", "torbox speed skip state=" + st + " (no seeds)");
+                            sLastBps.remove("torbox");
+                            continue;
+                        }
                         boolean ready = "cached".equalsIgnoreCase(st) || "completed".equalsIgnoreCase(st)
                                 || "uploading".equalsIgnoreCase(st) || pg >= 1.0;
                         if (!ready) continue;
