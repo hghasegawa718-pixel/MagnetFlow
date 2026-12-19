@@ -996,7 +996,7 @@ public final class NewUi {
                         };
                         // 整条都能长按进多选：把监听递归绑到 icon/文字/复选框上（之前只有 row 自己，
                         // 命中区域太小）。
-                        bindLongClickAll(row, rowLc);
+                        bindLongClickAll(row, row, rowLc);
                     }
                     LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2504,13 +2504,22 @@ public final class NewUi {
     }
 
     /** 把长按监听递归绑到整棵子树（只要按着这一条就能触发，别只认 row 自己那点区域）。 */
-    private static void bindLongClickAll(android.view.View v, android.view.View.OnLongClickListener l) {
+    private static void bindLongClickAll(final android.view.View v, final android.view.View row,
+                                        final android.view.View.OnLongClickListener l) {
         try {
             v.setOnLongClickListener(l);
+            // 关键：setOnLongClickListener 会让子 View 变成 clickable 并自己消费触摸，
+            // 子 View 没有 onClick → 点击被吞，row 的 onClick（openTask）永远不触发。
+            // 所以子 View 也挂 onClick → 转发到整行的 performClick()。
+            if (v != row) {
+                v.setOnClickListener(new android.view.View.OnClickListener() {
+                    public void onClick(android.view.View x) { row.performClick(); }
+                });
+            }
             if (v instanceof android.view.ViewGroup) {
                 android.view.ViewGroup g = (android.view.ViewGroup) v;
                 for (int i = 0; i < g.getChildCount(); i++) {
-                    bindLongClickAll(g.getChildAt(i), l);
+                    bindLongClickAll(g.getChildAt(i), row, l);
                 }
             }
         } catch (Throwable ignore) { }
