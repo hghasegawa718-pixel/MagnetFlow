@@ -61,29 +61,30 @@ public final class SeedrV1 {
     public static boolean run(Object engine, String magnet, File target,
                               com.coretools.magnet.engine.DownloadListener listener) {
         try {
-            String[] cred = pickCred(engine);
-            if (cred == null) {
+            // 账号轮换：以前只用第一个号，那个号 add_torrent 413（容量满）就整条失败；
+            // 4 个号里换个有空位的就能下。逐号尝试，成功即用。
+            java.util.List<String[]> creds = listCreds(engine);
+            if (creds.isEmpty()) {
                 Log.w(TAG, "[seedr-v1] 号池里没有可用账号");
                 return false;
             }
-            Log.i(TAG, "[seedr-v1] 开始，账号=" + cred[0]);
-
-            String token = login(cred[0], cred[1]);
-            if (token == null) {
-                Log.w(TAG, "[seedr-v1] 登录失败");
-                return false;
+            String token = null;
+            long torrentId = -1;
+            for (String[] cred : creds) {
+                Log.i(TAG, "[seedr-v1] 尝试账号 " + cred[0]);
+                String tk = login(cred[0], cred[1]);
+                if (tk == null) { Log.w(TAG, "[seedr-v1] 登录失败 " + cred[0]); continue; }
+                Log.i(TAG, "[seedr-v1] 登录成功 token=" + tk.substring(0, 8) + "...");
+                long id = addTorrent(tk, magnet);
+                Log.i(TAG, "[seedr-v1] add_torrent id=" + id);
+                if (id > 0) { token = tk; torrentId = id; break; }
+                Log.w(TAG, "[seedr-v1] 这个号 add_torrent 失败（413 容量满等），换下一个号");
             }
-            Log.i(TAG, "[seedr-v1] 登录成功 token=" + token.substring(0, 8) + "...");
-
-            String hash = hashOf(magnet);
-            long torrentId = addTorrent(token, magnet);
-            Log.i(TAG, "[seedr-v1] add_torrent id=" + torrentId);
-            // 失败必须立刻返回，否则下面 waitForFolder 会空等 5 分钟，
-            // RetryWatch 看到的还是 running，不会换线路（2GB 种子 413 就是这么卡住的）。
             if (torrentId <= 0) {
-                Log.w(TAG, "[seedr-v1] add_torrent 失败（多为 413 容量超限），立即交给 RetryPlan 换线");
+                Log.w(TAG, "[seedr-v1] 所有号 add_torrent 都失败，立即交给 RetryPlan 换线");
                 return false;
             }
+            String hash = hashOf(magnet);
 
             String folderId = waitForFolder(token, magnet, hash);
             if (folderId == null) {
@@ -235,6 +236,28 @@ public final class SeedrV1 {
             Log.w(TAG, "[seedr-v1] listFiles " + t);
             return null;
         }
+    }
+
+    /** 读 credPool 全部 seedr 账号（轮换用）。 */
+    @SuppressWarnings("unchecked")
+    private static java.util.List<String[]> listCreds(Object engine) {
+        java.util.List<String[]> out = new java.util.ArrayList<String[]>();
+        try {
+            java.lang.reflect.Field f = engine.getClass().getDeclaredField("credPool");
+            f.setAccessible(true);
+            Object pool = f.get(engine);
+            if (!(pool instanceof List)) return out;
+            for (Object o : (List<Object>) pool) {
+                if (!(o instanceof Map)) continue;
+                Map<String, String> m = (Map<String, String>) o;
+                String email = m.get("email");
+                String pwd = m.get("password");
+                if (email != null && pwd != null && email.contains("@")) out.add(new String[]{email, pwd});
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "[seedr-v1] 读 credPool 失败 " + t);
+        }
+        return out;
     }
 
     /** 从 SeedrEngine.credPool 里挑第一个带 email/password 的账号。 */
