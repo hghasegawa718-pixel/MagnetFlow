@@ -3806,7 +3806,12 @@ public final class NewUi {
                     st[ix] = ST_DROP;
                     String why = o.optString("why", "");
                     dropWhy[ix] = why;
-                    extra[ix] = why.length() > 60 ? why.substring(0, 60) + "…" : why;   // 雷达上不再只截9字（原把“本次不可用（离线任务…”裁成“本次不可用（离线任”）
+                    // 雷达上只显示简短结论：取第一个 " | " 之前的部分（去掉 [hash] infohash=… 这类长串）
+                    String sw = why;
+                    int bar = sw.indexOf(" | ");
+                    if (bar > 0) sw = sw.substring(0, bar);
+                    sw = sw.replaceAll("infohash=[0-9a-fA-F]+", "").replaceAll("\\[hash\\]", "").trim();
+                    extra[ix] = sw.length() > 60 ? sw.substring(0, 60) + "…" : sw;
                 } else if ("picked".equals(stt)) {
                     st[ix] = ST_PICKED;
                     extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "无实测·试提交" + tms + "ms" : "选中");
