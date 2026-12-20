@@ -1003,6 +1003,12 @@ public final class RouteSelector2 {
             // 原来是 logRow(null, r)：ctx=null 时写到 /data/local/tmp，
             // 而 App 的 uid 没权限写那里，导致选路记录全部丢失（0 字节）。
             logRow(ctx, r);
+            // 全部线路本轮都没实测到字节（bps=0）→ 不自动开下：
+            // 试提交 OK、试提交快都不等于这条种子能下（用户明确要求：没实测速度别选上）。
+            if (r.optBoolean("no_verified", false)) {
+                Log.w(TAG, "no_verified: 本轮没有任何线路测到速度，不自动开始下载");
+                return null;
+            }
             if (!"none".equals(picked)) {
                 for (Object p : probes) if (picked.equals(lineOf(p))) return p;
             }
