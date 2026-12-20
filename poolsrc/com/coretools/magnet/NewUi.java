@@ -3438,6 +3438,11 @@ public final class NewUi {
                                 if (probeLog != null) probeLog.setText(t);
                                 if (probeScroll != null) probeScroll.fullScroll(View.FOCUS_DOWN);
                             }
+                            if (probeBox != null) {
+                                String ph = radar.curPhase();
+                                String sbb = radar.curSub();
+                                probeBox.setText(sbb.length() > 0 ? ph + "\n" + sbb : ph);
+                            }
                         }
                         tick.postDelayed(this, 300);
                     }
@@ -3463,6 +3468,19 @@ public final class NewUi {
                     dp(c, 290), dp(c, 290));
             lp.gravity = Gravity.CENTER;
             addView(radar, lp);
+            // ★ 独立状态框：和雷达黑框分开（不再是雷达画布上的文字），有实底圆角背景，位于雷达下方
+            probeBox = new TextView(c);
+            probeBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            probeBox.setTextColor(0xFFC9D8F2);
+            probeBox.setGravity(Gravity.CENTER);
+            probeBox.setBackground(round(0xDD0B1220, 12, 0));
+            probeBox.setPadding(dp(c, 14), dp(c, 8), dp(c, 14), dp(c, 8));
+            probeBox.setText("探测中…");
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL;
+            blp.topMargin = dp(c, 190);
+            addView(probeBox, blp);
             // (mg171) 用户要求：删掉 probeBox 这个黑底状态框，不再显示。
 
             // ★ “整体探测”日志框：与雷达同级（同一个 overlay 的兄弟 view），
@@ -3892,12 +3910,8 @@ public final class NewUi {
             for (float x = 0; x < W; x += 22 * d) c.drawLine(x, 0, x, Hh, p);
             for (float y = 0; y < Hh; y += 22 * d) c.drawLine(0, y, W, y, p);
 
-            // 上下留白：上面给“状态框”（2行+边距≈76dp），下面给图例2行；否则这次改的框会被画到屏外
-            float topPad = 150f * d, botPad = 84f * d;
-            float availH = Math.max(Hh - topPad - botPad, 0f);
-            float cx = W * 0.50f;
-            float R = Math.min(W * 0.30f, availH * 0.36f);
-            float cy = topPad + availH * 0.5f;
+            float cx = W * 0.50f, cy = Hh * 0.46f;
+            float R = Math.min(W * 0.34f, Hh * 0.34f);
 
             // 雷达环
             p.setStyle(Paint.Style.STROKE);
@@ -4024,55 +4038,7 @@ public final class NewUi {
                 }
             }
 
-            // 中央文字：独立深色圆角框；文字过宽自动缩字号，避免显示不全
-            float sx = getResources().getDisplayMetrics().scaledDensity / d;
-            float maxW = W - 24 * d;
-            float tsP = 12.5f * d * sx;
-            p.setTypeface(Typeface.DEFAULT_BOLD);
-            p.setTextSize(tsP);
-            while (p.measureText(phase) > maxW - 30 * d && tsP > 8f * d * sx) {
-                tsP -= 0.5f * d * sx; p.setTextSize(tsP);
-            }
-            float wPhase = p.measureText(phase);
-            float tsS = 10.5f * d * sx;
-            p.setTypeface(Typeface.DEFAULT);
-            p.setTextSize(tsS);
-            while (sub.length() > 0 && p.measureText(sub) > maxW - 30 * d && tsS > 7f * d * sx) {
-                tsS -= 0.5f * d * sx; p.setTextSize(tsS);
-            }
-            float wSub = sub.length() > 0 ? p.measureText(sub) : 0f;
-            float bw = Math.min(Math.max(wPhase, wSub) + 30 * d, maxW);
-            float bh = (sub.length() > 0 ? 46f : 30f) * d;
-            float bx = cx - bw / 2, by = cy - R - 30 * d - bh;
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(0xDD0B1220);
-            c.drawRoundRect(new android.graphics.RectF(bx, by, bx + bw, by + bh), 10 * d, 10 * d, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setColor(0x55E8A33D);
-            c.drawRoundRect(new android.graphics.RectF(bx, by, bx + bw, by + bh), 10 * d, 10 * d, p);
-            p.setStyle(Paint.Style.FILL);
-            p.setTypeface(Typeface.DEFAULT_BOLD);
-            p.setTextSize(tsP);
-            p.setColor(0xFFC9D8F2);
-            c.drawText(phase, cx - wPhase / 2, by + 20 * d, p);
-            if (sub.length() > 0) {
-                p.setTypeface(Typeface.DEFAULT);
-                p.setTextSize(tsS);
-                p.setColor(0xFF8E9AAD);
-                c.drawText(sub, cx - wSub / 2, by + 36 * d, p);
-            }
-            // 新用户说明（两行，避免单行过长被裁）
-            float tsL = 9f * d * sx;
-            p.setTypeface(Typeface.DEFAULT);
-            p.setTextSize(tsL);
-            String legend1 = "实测 = 当前文件下载速度";
-            String legend2 = "试提交 = 向该线试建任务的耗时（不是速度）";
-            while (Math.max(p.measureText(legend1), p.measureText(legend2)) > maxW && tsL > 7f * d * sx) {
-                tsL -= 0.5f * d * sx; p.setTextSize(tsL);
-            }
-            p.setColor(0xFF7E8CA0);
-            c.drawText(legend1, cx - p.measureText(legend1) / 2, cy + R + 26 * d, p);
-            c.drawText(legend2, cx - p.measureText(legend2) / 2, cy + R + 40 * d, p);
+            // 中央文字已移到独立状态框（RouteHudOverlay.probeBox），这里不再画
             // 圆心呼吸点
             glow.setColor(0x335B9BFF);
             c.drawCircle(cx, cy, (10 + (float) Math.sin(pulse * 2) * 2) * d, glow);
