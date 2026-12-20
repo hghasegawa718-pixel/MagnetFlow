@@ -208,6 +208,7 @@ public final class RouteSelector2 {
         if (ctx == null || magnet == null || live.isEmpty()) return;
         java.util.Iterator<Cand> it = live.iterator();
         while (it.hasNext()) {
+            if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
             Cand c = it.next();
             // 已经有实测吞吐的（bt/xunlei/webseed 这类直连线路）不用再试
             if (c.bps > 0) continue;
@@ -386,6 +387,7 @@ public final class RouteSelector2 {
      */
     public static JSONObject decide(Context ctx, String magnet, long size, List<?> probes) throws Exception {
         if (ctx != null) sCtx = ctx;
+        if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
         try { com.coretools.magnet.RouteStats.loadRecentFails(ctx); } catch (Throwable ignore) { }
 
         long t0 = System.currentTimeMillis();
@@ -633,6 +635,7 @@ public final class RouteSelector2 {
         try {
             long dl2 = System.currentTimeMillis() + 40000L;
             while (System.currentTimeMillis() < dl2 && LineTrial.speedRunning()) {
+                if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
                 Thread.sleep(200L);
             }
             for (int i = 0; i < live.size(); i++) {
