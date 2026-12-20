@@ -3892,8 +3892,12 @@ public final class NewUi {
             for (float x = 0; x < W; x += 22 * d) c.drawLine(x, 0, x, Hh, p);
             for (float y = 0; y < Hh; y += 22 * d) c.drawLine(0, y, W, y, p);
 
-            float cx = W * 0.50f, cy = Hh * 0.46f;
-            float R = Math.min(W * 0.34f, Hh * 0.34f);
+            // 上下留白：上面给“状态框”（2行+边距≈76dp），下面给图例2行；否则这次改的框会被画到屏外
+            float topPad = 150f * d, botPad = 84f * d;
+            float availH = Math.max(Hh - topPad - botPad, 0f);
+            float cx = W * 0.50f;
+            float R = Math.min(W * 0.30f, availH * 0.36f);
+            float cy = topPad + availH * 0.5f;
 
             // 雷达环
             p.setStyle(Paint.Style.STROKE);
