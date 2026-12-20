@@ -226,6 +226,8 @@ public final class RetryWatch {
                         // 就被判死：BT 下到 45%、55MB 也会被误杀（实测 timeout on bt after 60046ms）。
                         // 直连给 60 秒（连续 3 个窗口无增长才换），云端 180 秒。
                         long starveMs = cloudNeedWait ? 300_000L : 60_000L;
+                        // 迅雷空转（status=1、0 字节）常见：120 秒无增长就判“下不了”，换下一条（候选里 xunlei 后面是 bt）
+                        if ("xunlei".equals(running)) starveMs = 120_000L;
                         // 网络切换/断网期间不判死：等网络恢复，stuckSince 顺延，避免把切网瞬断
                         // 当成线路失败（WIFI↔流量切换时必现的误换线）。
                         boolean netDown = false;
@@ -241,7 +243,8 @@ public final class RetryWatch {
                         // 看门狗原来的「沉默 60s/300s 就 timeout 换线」误伤过正常下载（pikpak 稀疏文件、
                         // 慢速但仍在写、云端等待回源等），一律不再触发；只记录日志。
                         // 只有引擎自己返回失败（newFail=true，doDownload 那条）才会换线。
-                        boolean timeout = false;
+                        // 只有迅雷开“空转超时换线”：其它线维持“不自动换线”（之前误伤正常慢速下载）
+                        boolean timeout = "xunlei".equals(running) && starved;
                         if (grew) Log.i(TAG, "progress, keep waiting");
                         // 下一条 = 当前线路在候选里的后一位（不是数组下标 i）
                         String next = (idx + 1 < lines.length) ? lines[idx + 1] : "";
