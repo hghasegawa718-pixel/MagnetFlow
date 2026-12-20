@@ -782,10 +782,13 @@ public final class NewUi {
                         pr1.setGravity(Gravity.CENTER_VERTICAL);
                         String pn = pr.name == null || pr.name.length() == 0 ? pr.magnet : pr.name;
                         int ppct = pr.total > 0 ? (int) (pr.done * 100 / pr.total) : 0;
-                        pr1.addView(label(act, "并行BT  " + pn + "  " + ppct + "%"
-                                        + (pr.rate > 0 ? "  ·  " + human(pr.rate) + "/s" : "")
-                                        + (pr.stage != null && pr.stage.length() > 0 ? "  ·  " + pr.stage : ""),
-                                11, INK2, Typeface.NORMAL),
+                        pl.addView(label(act, pn, 12, INK, Typeface.BOLD));
+                        String pline = pr.line == null ? "" : pr.line;
+                        String pstat = ppct + "%"
+                                + (pr.rate > 0 ? "  ·  " + human(pr.rate) + "/s" : "")
+                                + (pline.length() > 0 ? "  ·  " + pline : "")
+                                + (pr.stage != null && pr.stage.length() > 0 ? "  ·  " + pr.stage : "");
+                        pr1.addView(label(act, pstat, 11, INK2, Typeface.NORMAL),
                                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                         final TextView pp = label(act, pr.paused ? "继续" : "暂停", 11, INK2, Typeface.BOLD);
                         LinearLayout.LayoutParams pplp2 = new LinearLayout.LayoutParams(
