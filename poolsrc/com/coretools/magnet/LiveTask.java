@@ -19,6 +19,37 @@ public final class LiveTask {
     public static volatile boolean paused;
     /** 已收尾标记：finish 后置 true，progress/stage 不再更新；新任务 start 会清零。 */
     public static volatile boolean finished;
+
+    /** 并行下载用：每个任务一份状态（主线仍是上面的静态字段，兼容 221 处旧引用）。 */
+    public static final class Run {
+        public final String key;
+        public volatile String magnet = "";
+        public volatile String name = "";
+        public volatile String line = "";
+        public volatile String stage = "";
+        public volatile long done, total, rate, startAt;
+        public volatile boolean running, cancel, paused, finished;
+        Run(String key, String magnet) {
+            this.key = key;
+            this.magnet = magnet == null ? "" : magnet;
+        }
+    }
+    /** 并行任务表（不含主线）。 */
+    public static final java.util.concurrent.ConcurrentHashMap<String, Run> RUNS =
+            new java.util.concurrent.ConcurrentHashMap<String, Run>();
+    /** 当前线程绑定的并行任务（可继承给引擎自己 new 的线程）。 */
+    private static final InheritableThreadLocal<Run> CUR = new InheritableThreadLocal<Run>();
+    public static Run cur() { return CUR.get(); }
+    public static void attachRun(Run r) { if (r != null) CUR.set(r); }
+    public static void detachRun() { CUR.remove(); }
+    public static java.util.List<Run> parallelRuns() {
+        return new java.util.ArrayList<Run>(RUNS.values());
+    }
+    public static void cancelRun(String key) {
+        Run r = key == null ? null : RUNS.get(key);
+        if (r != null) { r.cancel = true; r.paused = false; }
+    }
+
     /** 全局下载服务只有一份 LiveTask/live.json：禁止第二条磁力覆盖第一条。 */
     private static final java.util.concurrent.atomic.AtomicBoolean TASK_SLOT =
             new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -68,13 +99,15 @@ public final class LiveTask {
     }
 
     public static void requestCancel() {
+        Run R = CUR.get();
+        if (R != null) { R.cancel = true; return; }
         cancel = true;
         android.util.Log.i("LiveTask", "requestCancel from " + Thread.currentThread().getName());
     }
 
-    public static void requestPause() { paused = true; }
+    public static void requestPause() { Run R = CUR.get(); if (R != null) { R.paused = true; return; } paused = true; }
 
-    public static void requestResume() { paused = false; }
+    public static void requestResume() { Run R = CUR.get(); if (R != null) { R.paused = false; return; } paused = false; }
 
     public static boolean paused() { return paused; }
 
@@ -84,6 +117,8 @@ public final class LiveTask {
      * 否则 cancel 会一直是 true，新的下载永远起不来（取消一次后就再也下不动）。
      */
     public static void resetForNewTask() {
+        Run R = CUR.get();
+        if (R != null) { R.cancel = false; R.paused = false; R.finished = false; return; }
         cancel = false;
         paused = false;
         finished = false;
@@ -220,6 +255,8 @@ public final class LiveTask {
 
     /** 由 DownloadService / PickTest 在真正开始下载前调用。 */
     public static void setLine(String s) {
+        Run R = CUR.get();
+        if (R != null) { R.line = s == null ? "" : s; return; }
         line = s == null ? "" : s;
         android.util.Log.i("LiveTask", "line=" + line);
         // 持久化：sweep 兜底路径在进程重启后仍要知道这条任务走的哪条线路
@@ -251,6 +288,8 @@ public final class LiveTask {
     private static volatile long lastCancelLog;
 
     public static boolean cancelled() {
+        Run R = CUR.get();
+        if (R != null) return R.cancel;
         boolean c = cancel;
         if (!c) {
             boolean f = ctlFlag("ctl_cancel");
@@ -322,7 +361,11 @@ public final class LiveTask {
     }
 
     /** 判断当前是否应处于暂停态（含外部标志）。 */
-    public static boolean pausedNow() { return paused || ctlFlag("ctl_pause"); }
+    public static boolean pausedNow() {
+        Run R = CUR.get();
+        if (R != null) return R.paused;
+        return paused || ctlFlag("ctl_pause");
+    }
 
     /** 清掉外部控制标志。 */
     public static void clearCtl() {
@@ -346,6 +389,7 @@ public final class LiveTask {
 
     /** 持久化当前任务快照：进程被杀后 PoolService 读它重启下载（断点续传）。 */
     private static void saveLive() {
+        if (CUR.get() != null) return;
         try {
             if (appCtx == null || !running) return;
             org.json.JSONObject o = new org.json.JSONObject();
@@ -370,6 +414,20 @@ public final class LiveTask {
     }
 
     public static void start(String n) {
+        Run PR = CUR.get();
+        if (PR != null) {
+            PR.finished = false;
+            PR.startAt = System.currentTimeMillis();
+            PR.cancel = false;
+            PR.paused = false;
+            PR.name = shortOf(n);
+            PR.stage = "准备中";
+            PR.done = 0;
+            PR.total = 0;
+            PR.rate = 0;
+            PR.running = true;
+            return;
+        }
         SubmitLog.log("LiveTask.start " + SubmitLog.shortOf(n));
         // 恢复任务时不经过 NewUi.startMagnet 的 sMagnet 赋值；doDownload 会以 magnet 调 start()，
         // 必须在这里补上，否则 saveLive() 会把 live.json 的 magnet 写成空 → 下一次被杀就恢复不了。
@@ -515,12 +573,25 @@ public final class LiveTask {
 
     /** 解析出真实文件名后立刻替换掉占位的线路名。 */
     public static void setName(String n) {
+        Run R = CUR.get();
+        if (R != null) { if (n != null && n.trim().length() > 0) R.name = n.trim(); return; }
         if (n != null && n.trim().length() > 0) name = n.trim();
     }
 
     private static long sLastLiveSave = 0;
 
     public static void progress(String n, long d, long t, long r) {
+        Run R = CUR.get();
+        if (R != null) {
+            if (R.finished) return;
+            if (n != null && n.length() > 0) R.name = n;
+            R.done = d;
+            if (t > 0) R.total = t;
+            R.rate = r;
+            R.stage = "下载中";
+            R.running = true;
+            return;
+        }
         if (System.currentTimeMillis() - sLastLiveSave > 5000) {
             sLastLiveSave = System.currentTimeMillis();
             saveLive();
@@ -545,6 +616,8 @@ public final class LiveTask {
 
     /** onStart 的总大小入口：原来 DownloadService$2.onStart 完全没用这个参数 → total 恒 0。 */
     public static void setTotal(long t) {
+        Run R = CUR.get();
+        if (R != null) { if (t > 0) R.total = t; return; }
         if (t > 0) {
             if (t != total) {
                 try {
@@ -557,12 +630,25 @@ public final class LiveTask {
     }
 
     public static void stage(String s) {
+        Run R = CUR.get();
+        if (R != null) { if (!R.finished) { R.stage = s; R.running = true; } return; }
         if (finished) return;
         stage = s;
         running = true;
     }
 
     public static void finish() {
+        Run R = CUR.get();
+        if (R != null) {
+            R.running = false;
+            R.finished = true;
+            R.stage = "";
+            R.done = 0;
+            R.total = 0;
+            R.rate = 0;
+            RUNS.remove(R.key);
+            return;
+        }
         clearLive();
         if (running) {
             StringBuilder sb = new StringBuilder("finish() from ")

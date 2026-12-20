@@ -773,6 +773,43 @@ public final class NewUi {
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     lp2.bottomMargin = dp(act, 8);
                     doneCol.addView(live, lp2);
+                    // 并行 BT 任务卡片（第二条及以后的磁力）
+                    for (final com.coretools.magnet.LiveTask.Run pr : com.coretools.magnet.LiveTask.parallelRuns()) {
+                        LinearLayout pl = new LinearLayout(act);
+                        pl.setOrientation(LinearLayout.VERTICAL);
+                        LinearLayout pr1 = new LinearLayout(act);
+                        pr1.setOrientation(LinearLayout.HORIZONTAL);
+                        pr1.setGravity(Gravity.CENTER_VERTICAL);
+                        String pn = pr.name == null || pr.name.length() == 0 ? pr.magnet : pr.name;
+                        int ppct = pr.total > 0 ? (int) (pr.done * 100 / pr.total) : 0;
+                        pr1.addView(label(act, "并行BT  " + pn + "  " + ppct + "%"
+                                        + (pr.rate > 0 ? "  ·  " + human(pr.rate) + "/s" : "")
+                                        + (pr.stage != null && pr.stage.length() > 0 ? "  ·  " + pr.stage : ""),
+                                11, INK2, Typeface.NORMAL),
+                                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        TextView pc = label(act, "取消", 11, BAD, Typeface.BOLD);
+                        pr1.addView(pc);
+                        pc.setOnClickListener(new View.OnClickListener() {
+                            public void onClick(View v) {
+                                com.coretools.magnet.LiveTask.cancelRun(pr.key);
+                                toast(act, "正在取消并行任务…");
+                                try { if (sRefresh != null) sRefresh.run(); } catch (Throwable ignore) { }
+                            }
+                        });
+                        pl.addView(pr1);
+                        android.widget.ProgressBar ppb = new android.widget.ProgressBar(act, null,
+                                android.R.attr.progressBarStyleHorizontal);
+                        ppb.setMax(10000);
+                        ppb.setProgress(pr.total > 0 ? (int) (pr.done * 10000 / pr.total) : 0);
+                        LinearLayout.LayoutParams pplp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 6));
+                        pplp.topMargin = dp(act, 6);
+                        pl.addView(ppb, pplp);
+                        LinearLayout.LayoutParams pllp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        pllp.bottomMargin = dp(act, 8);
+                        doneCol.addView(pl, pllp);
+                    }
                 }
                 if (sSeg == 1 && !LiveTask.running) {
                     android.util.Log.i("NewUi", "seg=下载中 but LiveTask.running=false (ts=" + ts.size()
@@ -2194,8 +2231,16 @@ public final class NewUi {
         // 造成 picked 线路与实际任务串线、卡片丢失、云端清理错对象。整个生命周期只允许一条。
         if (!LiveTask.tryAcquireTaskSlot(magnet)) {
             String cur = LiveTask.taskSlotMagnet();
-            // 下载中提交新磁力：不丢，按提交顺序排队（含这条自己的文件勾选快照），
-            // 当前任务结束、槽空闲时自动开始（解析预览可以同时进行）
+            // 下载中提交新磁力：直接作为并行 BT 任务开始（独立 libtorrent 会话 + 独立 LiveTask.Run），
+            // 主任务不受影响；若并行启动失败再退回排队
+            try {
+                final String pmag = magnet;
+                com.coretools.magnet.ParallelBt.start(act, pmag, com.coretools.magnet.ParallelBt.pickOf(act));
+                toast(act, "当前任务继续跑，这条新磁力已并行开始（BT）");
+                SubmitLog.log("startMagnet busy -> parallel BT " + SubmitLog.shortOf(pmag));
+                return;
+            } catch (Throwable ignorePar) { }
+            // 兜底：排队（含这条自己的文件勾选快照）
             try {
                 org.json.JSONObject q = new org.json.JSONObject();
                 q.put("m", magnet);
