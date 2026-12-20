@@ -157,8 +157,8 @@ public final class BtDownload {
                         if (firstName != null) LiveTask.setName(on > 1 ? on + " 个文件" : firstName);
                     } catch (Throwable ignore) { }
                 }
-                // 状态在推但一直拿不到元数据 = DHT/tracker 慢，给足 180 秒再放弃
-                if (!hasMeta && System.currentTimeMillis() - t0 > 180000) {
+                // 状态在推但一直拿不到元数据 = DHT/tracker 慢，给足 300 秒再放弃（原来 180s 对冷门种太短）
+                if (!hasMeta && System.currentTimeMillis() - t0 > 300000) {
                     try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
                     l.onError("元数据获取超时（检查网络/代理）");
                     LiveTask.finish();
