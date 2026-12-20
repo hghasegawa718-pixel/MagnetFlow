@@ -1105,7 +1105,10 @@ public final class NewUi {
             public void run() {
                 try {
                     if (act.isFinishing()) return;
-                    refreshDone.run();
+                    // 多选工具条正在用：不跑这一秒级整表重建。
+                    // 否则“删除选中”按钮的 view 会在按压中途被 removeAllViews 摘掉 → click 丢失，
+                    // 表现就是点几次都没反应（选中项变化/删除确认仍会直接调 sRefresh.run() 重建）。
+                    if (!sMulti) refreshDone.run();
                 } catch (Throwable ignore) { }
                 if (!act.isFinishing()) h.postDelayed(this, 1000L);
             }
