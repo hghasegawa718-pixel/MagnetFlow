@@ -1140,6 +1140,14 @@ final class LineTrial {
                                 r.ok = false; r.kind = "inactive";
                                 r.reason = "冷门未激活(play_video E_OFFLINE_STATUS_PROMPT)";
                             }
+                            // 试提交只为探活，验完就删云端目录；否则每次选路都留一份
+                            // （实测残留“三人娘(1..3)”，名字与种子 dn 不同，按名字清理匹配不到）
+                            try {
+                                java.lang.reflect.Method mp = com.coretools.magnet.CilizhaiV1.class
+                                        .getDeclaredMethod("purgeFid", String.class, long.class);
+                                mp.setAccessible(true);
+                                mp.invoke(null, toks.get(i), f);
+                            } catch (Throwable ignore2) { }
                         }
                     } catch (Throwable ignore) { }
                 } else {

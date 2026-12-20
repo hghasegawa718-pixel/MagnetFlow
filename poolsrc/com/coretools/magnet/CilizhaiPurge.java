@@ -39,6 +39,8 @@ public final class CilizhaiPurge {
             return 0;
         }
         int total = 0;
+        String wantH = "";
+        try { wantH = com.coretools.magnet.PikpakPick.hexOf(com.coretools.magnet.LiveTask.sMagnet); } catch (Throwable ignore) { }
         for (String tok : toks) {
             Log.i(TAG, "cilizhai 用 token=" + (tok.length() > 10 ? tok.substring(0, 10) + "…" : tok));
             try {
@@ -59,8 +61,12 @@ public final class CilizhaiPurge {
                     String fn = f.optString("filename", f.optString("name", ""));
                     long fid = f.optLong("fid", 0);
                     if (fid <= 0) continue;
+                    // 磁力宅云端目录名可能是种子里最大文件名（如“三人娘”），和种子 dn（援助交際白書）对不上；
+                    // 云端条目带 btih，用 infohash 也能命中并清掉。
                     boolean hit = name == null || name.length() < 2
-                            || fn.contains(name) || name.contains(stripExt(fn));
+                            || fn.contains(name) || name.contains(stripExt(fn))
+                            || (wantH != null && wantH.length() == 40
+                                && wantH.equalsIgnoreCase(f.optString("btih", "")));
                     if (!hit) continue;
                     JSONObject d = CilizhaiV1.callPublic(tok, "cloud/delete_file",
                             new String[]{"fid", String.valueOf(fid), "isAnalyze", "false"});
