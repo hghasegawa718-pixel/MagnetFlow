@@ -264,8 +264,9 @@ public final class CilizhaiV1 {
 
             // 4x. 选文件路径：勾选了部分文件时，列种子内文件逐个下载
             int[] picks = Settings.selectedFiles();
-            boolean singlePick = picks != null && picks.length == 1 && picks[0] == 1;
-            if (picks != null && !singlePick) {
+            // 选中的是第 1 个文件也要走“选文件”路径：以前 singlePick（只选1号）直接落到根 fid 的单文件路径，
+            // 会把种子根条目（往往是转码预览/别的文件）当目标下，名字都对不上。
+            if (picks != null) {
                 int r = downloadPicked(token, engine, btih, fid, name, picks, target, listener);
                 if (r > 0) return r == 2;   // 2=成功 1=失败已回调
                 // r==0：该资源单文件，回退到下面的单文件下载路径
@@ -543,7 +544,7 @@ public final class CilizhaiV1 {
                     }
                 }
             }
-            if (chosen.isEmpty()) {
+            if (chosen.isEmpty() && want.isEmpty()) {
                 for (int p : picks) {
                     if (p >= 1 && p <= files.length()) {
                         JSONObject f = files.optJSONObject(p - 1);
