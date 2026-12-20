@@ -36,6 +36,7 @@ public final class LiveTask {
         }
     }
     /** 并行任务表（不含主线）。 */
+    public static volatile String featuredKey = "";   // UI 主卡片显示的那个 Run
     public static final java.util.concurrent.ConcurrentHashMap<String, Run> RUNS =
             new java.util.concurrent.ConcurrentHashMap<String, Run>();
     /** 当前线程绑定的并行任务（可继承给引擎自己 new 的线程）。 */
@@ -72,6 +73,16 @@ public final class LiveTask {
     public static String g_sMagnet() { Run R = CUR.get(); return R != null ? R.magnet : sMagnet; }
     public static void s_sMagnet(String v) { Run R = CUR.get(); if (R != null) { R.magnet = v == null ? "" : v; return; } sMagnet = v; }
 
+    public static void pauseRun(String key) { Run r = key == null ? null : RUNS.get(key); if (r != null && !r.finished) r.paused = true; }
+    public static void resumeRun(String key) { Run r = key == null ? null : RUNS.get(key); if (r != null && !r.finished) r.paused = false; }
+    public static Run featured() { Run r = featuredKey == null ? null : RUNS.get(featuredKey); return r; }
+    /** 把 featured Run 的状态镜像到静态字段（旧的 UI 读的是静态字段）。 */
+    public static void mirrorFeatured() {
+        Run r = featured();
+        if (r == null) return;
+        running = r.running; name = r.name; line = r.line; stage = r.stage;
+        done = r.done; total = r.total; rate = r.rate;
+    }
     public static void cancelRun(String key) {
         Run r = key == null ? null : RUNS.get(key);
         if (r != null) { r.cancel = true; r.paused = false; }
@@ -128,13 +139,15 @@ public final class LiveTask {
     public static void requestCancel() {
         Run R = CUR.get();
         if (R != null) { R.cancel = true; return; }
+        Run F = featured();
+        if (F != null) { F.cancel = true; return; }
         cancel = true;
         android.util.Log.i("LiveTask", "requestCancel from " + Thread.currentThread().getName());
     }
 
-    public static void requestPause() { Run R = CUR.get(); if (R != null) { R.paused = true; return; } paused = true; }
+    public static void requestPause() { Run R = CUR.get(); if (R == null) R = featured(); if (R != null) { R.paused = true; return; } paused = true; }
 
-    public static void requestResume() { Run R = CUR.get(); if (R != null) { R.paused = false; return; } paused = false; }
+    public static void requestResume() { Run R = CUR.get(); if (R == null) R = featured(); if (R != null) { R.paused = false; return; } paused = false; }
 
     public static boolean paused() { return paused; }
 
@@ -390,6 +403,7 @@ public final class LiveTask {
     /** 判断当前是否应处于暂停态（含外部标志）。 */
     public static boolean pausedNow() {
         Run R = CUR.get();
+        if (R == null) R = featured();
         if (R != null) return R.paused;
         return paused || ctlFlag("ctl_pause");
     }

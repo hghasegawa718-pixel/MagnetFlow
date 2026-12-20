@@ -664,7 +664,9 @@ public final class NewUi {
                     rlp.bottomMargin = dp(act, 8);
                     doneCol.addView(rc, rlp);
                 }
-                if (LiveTask.running && wantLive) {
+                try { com.coretools.magnet.LiveTask.mirrorFeatured(); } catch (Throwable ignore) { }
+                boolean hasFeatured = com.coretools.magnet.LiveTask.featured() != null;
+                if ((LiveTask.running || hasFeatured) && wantLive) {
                     doneScroll.setVisibility(View.VISIBLE);
                     empty.setVisibility(View.GONE);
                     LinearLayout live = new LinearLayout(act);
@@ -775,6 +777,7 @@ public final class NewUi {
                     doneCol.addView(live, lp2);
                     // 并行 BT 任务卡片（第二条及以后的磁力）
                     for (final com.coretools.magnet.LiveTask.Run pr : com.coretools.magnet.LiveTask.parallelRuns()) {
+                        if (pr.key != null && pr.key.equals(com.coretools.magnet.LiveTask.featuredKey)) continue;
                         LinearLayout pl = new LinearLayout(act);
                         pl.setOrientation(LinearLayout.VERTICAL);
                         LinearLayout pr1 = new LinearLayout(act);
@@ -830,7 +833,7 @@ public final class NewUi {
                     android.util.Log.i("NewUi", "seg=下载中 but LiveTask.running=false (ts=" + ts.size()
                             + " running=" + running.size() + ")");
                 }
-                if (ts.isEmpty() && running.isEmpty() && !(LiveTask.running && wantLive)) {
+                if (ts.isEmpty() && running.isEmpty() && !((LiveTask.running || hasFeatured) && wantLive)) {
                     doneScroll.setVisibility(View.GONE);
                     empty.setVisibility(View.VISIBLE);
                     return;
@@ -2242,85 +2245,18 @@ public final class NewUi {
             toast(act, "需要 magnet 链接或 40 位 infohash");
             return;
         }
-        // LiveTask/live.json/DownloadService 是全局单例：第二条磁力并发提交会覆盖第一条，
-        // 造成 picked 线路与实际任务串线、卡片丢失、云端清理错对象。整个生命周期只允许一条。
-        if (!LiveTask.tryAcquireTaskSlot(magnet)) {
-            String cur = LiveTask.taskSlotMagnet();
-            // 下载中提交新磁力：直接作为并行 BT 任务开始（独立 libtorrent 会话 + 独立 LiveTask.Run），
-            // 主任务不受影响；若并行启动失败再退回排队
-            try {
-                final String pmag = magnet;
-                com.coretools.magnet.ParallelPick.start(act, pmag);
-                toast(act, "当前任务继续跑，这条新磁力已并行开始选路");
-                SubmitLog.log("startMagnet busy -> parallel BT " + SubmitLog.shortOf(pmag));
-                return;
-            } catch (Throwable ignorePar) { }
-            // 兜底：排队（含这条自己的文件勾选快照）
-            try {
-                org.json.JSONObject q = new org.json.JSONObject();
-                q.put("m", magnet);
-                q.put("idx", Settings.selectedIdx(act));
-                q.put("tot", Settings.selectedTotal());
-                q.put("names", Settings.selectedNames(act));
-                java.io.File pf = new java.io.File(act.getFilesDir(), "pending_queue.jsonl");
-                java.io.FileOutputStream fo = new java.io.FileOutputStream(pf, true);
-                fo.write((q.toString() + "\n").getBytes("UTF-8"));
-                fo.close();
-                int cnt = 0;
-                try {
-                    java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
-                            new java.io.FileInputStream(pf), "UTF-8"));
-                    String ln; while ((ln = br.readLine()) != null) if (ln.trim().length() > 0) cnt++;
-                    br.close();
-                } catch (Throwable ignore3) { }
-                toast(act, "当前任务还在跑：已排队（第 " + Math.max(1, cnt) + " 条），轮到时自动开始");
-                SubmitLog.log("startMagnet busy -> queued " + SubmitLog.shortOf(magnet) + " q=" + cnt);
-            } catch (Throwable ignore2) {
-                toast(act, "上一条磁力仍在解析/下载，请等它结束" + (cur.length() > 0 ? "后再提交" : ""));
-            }
-            return;
-        }
-        LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
-        // 新任务提交：线路标签先回到“选路中”。不能放在 LiveTask.start 里——
-        // Pikpak 重试/解析中途也会调 LiveTask.start("N 个文件")，那会把正在
-        // 下载的线路名抹成“选路中”（网络切换后必现）。
-        try { LiveTask.setLine("选路中"); } catch (Throwable ignore) { }
-        SubmitLog.log("startMagnet " + SubmitLog.shortOf(magnet));
-        // 清理该种子目录里 0 字节占位文件（上次失败留下的）。
-        // 否则引擎可能把它们当成“文件已存在/已完成”，0 字节就 finish 并判成功（实测 BBB）。
+        // 每个任务同一套流程（解析→选路→下载），各自独立的 LiveTask.Run；不再有全局单槽/排队/并行旁路。
         try {
-            String h0 = PikpakPick.hexOf(magnet);
-            if (h0 != null && h0.length() == 40) {
-                java.io.File d0 = new java.io.File(new java.io.File(act.getFilesDir(), "downloads"), "dl-" + h0);
-                java.io.File[] fs0 = d0.listFiles();
-                if (fs0 != null) {
-                    for (java.io.File f : fs0) {
-                        if (f.isFile() && f.length() == 0) {
-                            boolean okDel = f.delete();
-                            SubmitLog.log("clean stale 0B " + f.getName() + " del=" + okDel);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignore) { }
-        try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
-        try {
-            if (sHudOverlay != null) sHudOverlay.showAndReset();
-            Field f = act.getClass().getDeclaredField("editMagnet");
-            f.setAccessible(true);
-            EditText et = (EditText) f.get(act);
-            et.setText(magnet);
-            Method m = act.getClass().getDeclaredMethod("start");
-            m.setAccessible(true);
-            m.invoke(act);
-            if (act.getWindow().getDecorView().getTag() instanceof Runnable) {
-                ((Runnable) act.getWindow().getDecorView().getTag()).run();
-            }
+            com.coretools.magnet.TaskRunner.start(act, magnet);
+            SubmitLog.log("startMagnet " + SubmitLog.shortOf(magnet));
+            try {
+                Field f = act.getClass().getDeclaredField("editMagnet");
+                f.setAccessible(true);
+                EditText et = (EditText) f.get(act);
+                et.setText(magnet);
+            } catch (Throwable ignore) { }
             toast(act, "开始探测线路…");
-            SubmitLog.log("startMagnet invoked ok");
         } catch (Throwable t) {
-            // 还没进入 DownloadService 就失败时，释放槽，允许下一条任务重试。
-            LiveTask.releaseTaskSlot();
             SubmitLog.log("startMagnet ex " + t);
             toast(act, "启动失败: " + t.getClass().getSimpleName());
         }
