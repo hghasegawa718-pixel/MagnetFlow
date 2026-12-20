@@ -401,7 +401,8 @@ final class LineTrial {
             if (noSpace) {
                 boolean spaceFull = rp.toLowerCase().contains("not_enough_space")
                         || rp.toLowerCase().contains("no_space");
-                r.kind = spaceFull ? "full" : "temp";
+                // wishlist/queue_full 也让容量类目承接，别再归 temp 后显示成“无号可用”
+                r.kind = "full";
                 r.reason = (spaceFull ? "账号空间不足(" : "账号队列/空间满(") + rp + ")，非死种";
                 if (tok != null) markCool(ctx, "seedr", tok);
             } else classify(r, resp);
@@ -1326,7 +1327,8 @@ final class LineTrial {
         // token 过期/无效 ≠ 死种，单独归 auth，不污染死种记录
         if (low.contains("bad_token") || low.contains("unauthorized")
                 || low.contains("unauthenticated") || low.contains("invalid_grant")
-                || low.contains("token_expired") || low.contains("token expired")) {
+                || low.contains("token_expired") || low.contains("token expired")
+                || low.contains("invalid_token") || low.contains("e_invalid_token")) {
             r.kind = "auth";
             r.reason = "账号失效: " + resp.substring(0, Math.min(60, resp.length()));
             return;

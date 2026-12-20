@@ -237,6 +237,7 @@ public final class RouteSelector2 {
                 String kindName = "dead".equals(r.kind) ? "死种"
                         : "violation".equals(r.kind) ? "违规"
                         : "full".equals(r.kind) ? "容量"
+                        : "auth".equals(r.kind) ? "账号失效"
                         : "inactive".equals(r.kind) ? "未激活" : "未知";
                 // 失败必须留下可查记录，不再静默 remove
                 JSONObject rec = new JSONObject();
