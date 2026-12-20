@@ -1118,6 +1118,21 @@ public final class NewUi {
                     // 否则“删除选中”按钮的 view 会在按压中途被 removeAllViews 摘掉 → click 丢失，
                     // 表现就是点几次都没反应（选中项变化/删除确认仍会直接调 sRefresh.run() 重建）。
                     if (!sMulti) refreshDone.run();
+                    try {
+                        if (!LiveTask.running && !LiveTask.taskSlotBusy()) {
+                            java.io.File pf = new java.io.File(act.getFilesDir(), "pending_magnet.txt");
+                            if (pf.exists() && pf.length() > 0) {
+                                java.io.FileInputStream fi = new java.io.FileInputStream(pf);
+                                byte[] buf = new byte[(int) pf.length()];
+                                int n = fi.read(buf); fi.close(); pf.delete();
+                                String pm = n > 0 ? new String(buf, 0, n, "UTF-8").trim() : "";
+                                if (pm.length() > 0) {
+                                    SubmitLog.log("pending start " + SubmitLog.shortOf(pm));
+                                    startMagnet(act, pm);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignoreP) { }
                 } catch (Throwable ignore) { }
                 if (!act.isFinishing()) h.postDelayed(this, 1000L);
             }
@@ -2154,8 +2169,17 @@ public final class NewUi {
         // 造成 picked 线路与实际任务串线、卡片丢失、云端清理错对象。整个生命周期只允许一条。
         if (!LiveTask.tryAcquireTaskSlot(magnet)) {
             String cur = LiveTask.taskSlotMagnet();
-            toast(act, "上一条磁力仍在解析/下载，请等它结束" + (cur.length() > 0 ? "后再提交" : ""));
-            SubmitLog.log("startMagnet rejected task slot busy current=" + SubmitLog.shortOf(cur));
+            // 下载中提交新磁力：不丢，排队到当前任务结束自动开始（解析预览照常可用）
+            try {
+                java.io.File pf = new java.io.File(act.getFilesDir(), "pending_magnet.txt");
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(pf, false);
+                fo.write(magnet.getBytes("UTF-8"));
+                fo.close();
+                toast(act, "当前任务还在跑：这条已排队，结束后自动开始");
+                SubmitLog.log("startMagnet busy -> queued " + SubmitLog.shortOf(magnet));
+            } catch (Throwable ignore2) {
+                toast(act, "上一条磁力仍在解析/下载，请等它结束" + (cur.length() > 0 ? "后再提交" : ""));
+            }
             return;
         }
         LiveTask.sMagnet = magnet;   // 进程被杀后靠它恢复任务
