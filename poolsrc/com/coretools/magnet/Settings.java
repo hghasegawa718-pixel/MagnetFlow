@@ -101,6 +101,22 @@ public final class Settings {
     }
 
     /** 用户是否勾选了"部分文件"（非整包）。 */
+    /** 用户选中文件的总大小（selectedNames 每行 "name\tsize" 求和）；0=未知/没选部分文件。 */
+    public static long selectedBytes() {
+        try {
+            String sn = selNamesStatic;
+            if (sn == null || sn.length() == 0) return 0;
+            long sum = 0;
+            for (String ln : sn.split("\n")) {
+                String[] p = ln.split("\t");
+                if (p.length > 1) {
+                    try { sum += Long.parseLong(p[p.length - 1].trim()); } catch (Throwable ignore) { }
+                }
+            }
+            return sum;
+        } catch (Throwable t) { return 0; }
+    }
+
     public static boolean partialPick() {
         if (LiveTask.appCtx != null && selTotalStatic == 0) {
             selTotalStatic = sp(LiveTask.appCtx).getInt("sel_total", 0);

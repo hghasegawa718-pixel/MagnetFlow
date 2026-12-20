@@ -439,6 +439,18 @@ public final class RouteSelector2 {
             Log.w(TAG, "realSizeOf fail " + t);
         }
         long effSize = realSize > 0 ? realSize : (size > 0 ? size : maxProbeSize);
+        // 用户只选中了部分文件：容量筛选要按「选中文件总大小」算，而不是整个种子大小。
+        // 实测 11.2GB 的种子只选了一个小文件，却被 seedr(2GB)/pikpak(6GB) 判容量不足丢弃。
+        try {
+            if (Settings.partialPick()) {
+                Settings.selectedNames(ctx);
+                long pickSz0 = Settings.selectedBytes();
+                if (pickSz0 > 0) {
+                    Log.i(TAG, "partialPick size: seed=" + effSize + " -> selected=" + pickSz0);
+                    effSize = pickSz0;
+                }
+            }
+        } catch (Throwable ignore) { }
 
         // ⓪ 全局磁盘门槛：所有线路最终都写同一分区，不够就别开下（原来当成排序键，恒等无意义）
         boolean diskTooLow = false;
