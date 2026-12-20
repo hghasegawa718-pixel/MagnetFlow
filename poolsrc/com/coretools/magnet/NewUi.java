@@ -3788,16 +3788,16 @@ public final class NewUi {
                     st[ix] = ST_DROP;
                     String why = o.optString("why", "");
                     dropWhy[ix] = why;
-                    extra[ix] = why.length() > 9 ? why.substring(0, 9) : why;
+                    extra[ix] = why.length() > 60 ? why.substring(0, 60) + "…" : why;   // 雷达上不再只截9字（原把“本次不可用（离线任务…”裁成“本次不可用（离线任”）
                 } else if ("picked".equals(stt)) {
                     st[ix] = ST_PICKED;
-                    extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "无实测·试" + tms + "ms" : "选中");
+                    extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "无实测·试提交" + tms + "ms" : "选中");
                 } else if (bps > 0) {
                     st[ix] = ST_OK;
                     extra[ix] = human(bps) + "/s";
                 } else if ("trial".equals(stt)) {
                     st[ix] = ST_OK;
-                    extra[ix] = tms > 0 ? "无实测·试" + tms + "ms" : "试OK";
+                    extra[ix] = tms > 0 ? "无实测·试提交" + tms + "ms" : "试OK";
                 } else if ("alive".equals(stt) || "speed".equals(stt)) {
                     st[ix] = ST_OK;
                 }
@@ -3980,6 +3980,7 @@ public final class NewUi {
                 if (Math.sin(la) > 0.2f) ly = ny[i] + pad + 9 * d;
                 else if (Math.sin(la) < -0.2f) ly = ny[i] - pad;
                 else ly = ny[i] + pad + 9 * d;
+                lx = Math.max(4 * d, Math.min(W - 4 * d - tw, lx));
                 c.drawText(nm, lx, ly, p);
                 // 真实探测数据：bps / 试提交 ms / 判死原因
                 if (extra[i] != null && extra[i].length() > 0) {
@@ -3987,7 +3988,17 @@ public final class NewUi {
                     p.setTypeface(Typeface.DEFAULT);
                     p.setColor(st[i] == ST_DROP ? 0xFFB06070 : 0xFF7E8CA0);
                     float ew = p.measureText(extra[i]);
-                    c.drawText(extra[i], nx[i] - ew / 2, ly + 9 * d, p);
+                    float ex = Math.max(4 * d, Math.min(W - 4 * d - ew, nx[i] - ew / 2));
+                    String exs = extra[i];
+                    float maxEx = Math.min(150f * d, W * 0.44f);
+                    if (p.measureText(exs) > maxEx) {
+                        exs = android.text.TextUtils.ellipsize(exs,
+                                new android.text.TextPaint(p), (int) maxEx,
+                                android.text.TextUtils.TruncateAt.END).toString();
+                        ew = p.measureText(exs);
+                        ex = Math.max(4 * d, Math.min(W - 4 * d - ew, nx[i] - ew / 2));
+                    }
+                    c.drawText(exs, ex, ly + 9 * d, p);
                 }
             }
 
@@ -4009,17 +4020,55 @@ public final class NewUi {
                 }
             }
 
-            // 中央文字
+            // 中央文字：独立深色圆角框；文字过宽自动缩字号，避免显示不全
+            float sx = getResources().getDisplayMetrics().scaledDensity / d;
+            float maxW = W - 24 * d;
+            float tsP = 12.5f * d * sx;
             p.setTypeface(Typeface.DEFAULT_BOLD);
-            p.setTextSize(12.5f * d * (getResources().getDisplayMetrics().scaledDensity / d));
+            p.setTextSize(tsP);
+            while (p.measureText(phase) > maxW - 30 * d && tsP > 8f * d * sx) {
+                tsP -= 0.5f * d * sx; p.setTextSize(tsP);
+            }
+            float wPhase = p.measureText(phase);
+            float tsS = 10.5f * d * sx;
+            p.setTypeface(Typeface.DEFAULT);
+            p.setTextSize(tsS);
+            while (sub.length() > 0 && p.measureText(sub) > maxW - 30 * d && tsS > 7f * d * sx) {
+                tsS -= 0.5f * d * sx; p.setTextSize(tsS);
+            }
+            float wSub = sub.length() > 0 ? p.measureText(sub) : 0f;
+            float bw = Math.min(Math.max(wPhase, wSub) + 30 * d, maxW);
+            float bh = (sub.length() > 0 ? 46f : 30f) * d;
+            float bx = cx - bw / 2, by = cy - R - 30 * d - bh;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xDD0B1220);
+            c.drawRoundRect(new android.graphics.RectF(bx, by, bx + bw, by + bh), 10 * d, 10 * d, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(0x55E8A33D);
+            c.drawRoundRect(new android.graphics.RectF(bx, by, bx + bw, by + bh), 10 * d, 10 * d, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setTextSize(tsP);
             p.setColor(0xFFC9D8F2);
-            c.drawText(phase, cx - p.measureText(phase) / 2, cy - R - 18 * d, p);
+            c.drawText(phase, cx - wPhase / 2, by + 20 * d, p);
             if (sub.length() > 0) {
                 p.setTypeface(Typeface.DEFAULT);
-                p.setTextSize(10.5f * d * (getResources().getDisplayMetrics().scaledDensity / d));
+                p.setTextSize(tsS);
                 p.setColor(0xFF8E9AAD);
-                c.drawText(sub, cx - p.measureText(sub) / 2, cy - R - 2 * d, p);
+                c.drawText(sub, cx - wSub / 2, by + 36 * d, p);
             }
+            // 新用户说明（两行，避免单行过长被裁）
+            float tsL = 9f * d * sx;
+            p.setTypeface(Typeface.DEFAULT);
+            p.setTextSize(tsL);
+            String legend1 = "实测 = 当前文件下载速度";
+            String legend2 = "试提交 = 向该线试建任务的耗时（不是速度）";
+            while (Math.max(p.measureText(legend1), p.measureText(legend2)) > maxW && tsL > 7f * d * sx) {
+                tsL -= 0.5f * d * sx; p.setTextSize(tsL);
+            }
+            p.setColor(0xFF7E8CA0);
+            c.drawText(legend1, cx - p.measureText(legend1) / 2, cy + R + 26 * d, p);
+            c.drawText(legend2, cx - p.measureText(legend2) / 2, cy + R + 40 * d, p);
             // 圆心呼吸点
             glow.setColor(0x335B9BFF);
             c.drawCircle(cx, cy, (10 + (float) Math.sin(pulse * 2) * 2) * d, glow);
