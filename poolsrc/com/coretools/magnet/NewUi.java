@@ -823,14 +823,23 @@ public final class NewUi {
                                                 public void run() {
                                                     java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
                                                     int n = 0;
+                                                    // 1) 先把记录删完（快），立刻刷 UI；不要让删文件（MediaStore）拖住列表刷新
                                                     for (org.json.JSONObject c : cur) {
                                                         long t = c.optLong("ts", 0);
                                                         if (!pick.contains(t)) continue;
                                                         TaskStore.remove(act, t, c.optString("name", ""));
-                                                        deleteFileFor(act, c.optString("uri", ""), c.optString("name", ""));
                                                         n++;
                                                     }
                                                     final int nn = n;
+                                                    UI_H.post(new Runnable() { public void run() {
+                                                        if (sRefresh != null) sRefresh.run();
+                                                    }});
+                                                    // 2) 再删对应文件，删完再刷一次并提示
+                                                    for (org.json.JSONObject c : cur) {
+                                                        long t = c.optLong("ts", 0);
+                                                        if (!pick.contains(t)) continue;
+                                                        deleteFileFor(act, c.optString("uri", ""), c.optString("name", ""));
+                                                    }
                                                     UI_H.post(new Runnable() { public void run() {
                                                         if (sRefresh != null) sRefresh.run();
                                                         toast(act, "已删除 " + nn + " 条");
