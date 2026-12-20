@@ -35,6 +35,8 @@ public final class PickTest {
             if (!f.exists()) return;
             String magnet = "";
             String forceLine = null;
+            String par2 = null;
+            int par2cancel = 0;
             boolean direct = false;
             boolean noLaunch = false;
             BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
@@ -45,6 +47,8 @@ public final class PickTest {
                 else if (s.startsWith("line=")) forceLine = s.substring(5).trim();
                 else if (s.startsWith("direct=")) direct = "1".equals(s.substring(7).trim());
                 else if (s.startsWith("nolaunch=")) noLaunch = "1".equals(s.substring(9).trim());
+                else if (s.startsWith("par2=")) par2 = s.substring(5).trim();
+                else if (s.startsWith("par2cancel=")) par2cancel = Integer.parseInt(s.substring(11).trim());
             }
             br.close();
             f.delete();
@@ -80,7 +84,7 @@ public final class PickTest {
                 }
             } catch (Throwable ignore) { }
             Log.i(TAG, "start forceLine=" + forceLine);
-            run(ctx, magnet, forceLine, direct, noLaunch);
+            run(ctx, magnet, forceLine, direct, noLaunch, par2, par2cancel);
         } catch (Throwable t) {
             Log.w(TAG, "maybeStart " + t);
         } finally {
@@ -88,7 +92,7 @@ public final class PickTest {
         }
     }
 
-    private static void run(final Context ctx, final String magnet, final String forceLine, final boolean direct, final boolean noLaunch) {
+    private static void run(final Context ctx, final String magnet, final String forceLine, final boolean direct, final boolean noLaunch, final String par2, final int par2cancel) {
         new Thread(new Runnable() {
             public void run() {
                 try {
@@ -118,6 +122,19 @@ public final class PickTest {
                     // 反复 startForegroundService 会撞 ForegroundServiceDidNotStartInTimeException 把 App 搞崩。
                     if (noLaunch) { com.coretools.magnet.LiveTask.releaseTaskSlot(); return; }
                     launch(ctx, magnet, line, false, false);
+                    if (par2 != null && par2.length() > 10) {
+                        Log.i(TAG, "PAR2 pick start " + SubmitLog.shortOf(par2));
+                        final com.coretools.magnet.LiveTask.Run r2 = com.coretools.magnet.ParallelPick.start(ctx, par2);
+                        if (par2cancel > 0) {
+                            new Thread(new Runnable() { public void run() {
+                                try {
+                                    Thread.sleep(par2cancel * 1000L);
+                                    LiveTask.cancelRun(r2.key);
+                                    Log.i(TAG, "PAR2 cancel sent " + r2.key);
+                                } catch (Throwable ignore) { }
+                            }}, "par2-cancel-test").start();
+                        }
+                    }
                 } catch (Throwable t) {
                     try { com.coretools.magnet.LiveTask.releaseTaskSlot(); } catch (Throwable ignore) { }
                     Log.w(TAG, "run " + t);

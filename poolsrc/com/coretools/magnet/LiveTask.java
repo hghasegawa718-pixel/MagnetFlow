@@ -29,6 +29,7 @@ public final class LiveTask {
         public volatile String stage = "";
         public volatile long done, total, rate, startAt;
         public volatile boolean running, cancel, paused, finished;
+        public long lastLog;
         Run(String key, String magnet) {
             this.key = key;
             this.magnet = magnet == null ? "" : magnet;
@@ -444,7 +445,7 @@ public final class LiveTask {
         if (PR != null) {
             PR.finished = false;
             PR.startAt = System.currentTimeMillis();
-            PR.cancel = false;
+            // 并行任务：Start 不能清 cancel（取消可能在选路阶段就已下达）
             PR.paused = false;
             PR.name = shortOf(n);
             PR.stage = "准备中";
@@ -616,6 +617,13 @@ public final class LiveTask {
             R.rate = r;
             R.stage = "下载中";
             R.running = true;
+            try {
+                long now = System.currentTimeMillis();
+                if (now - R.lastLog > 5000L) {
+                    R.lastLog = now;
+                    SubmitLog.log("PARPROG " + R.key + " " + R.line + " " + d + "/" + t + " " + r + " name=" + R.name);
+                }
+            } catch (Throwable ignore) { }
             return;
         }
         if (System.currentTimeMillis() - sLastLiveSave > 5000) {

@@ -37,6 +37,12 @@ public final class ParallelPick {
                         catch (Throwable ignore) { }
                     }
                     android.util.Log.i("ParallelPick", "picked=" + line);
+                    if (r.cancel) {
+                        android.util.Log.i("ParallelPick", "cancelled before download, stop");
+                        r.running = false; r.finished = true;
+                        LiveTask.RUNS.remove(r.key);
+                        return;
+                    }
                     if ("bt".equals(line)) {
                         r.line = "bt"; r.stage = "准备中";
                         ParallelBt.runBt(ctx, magnet, ParallelBt.pickOf(ctx), r);
