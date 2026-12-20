@@ -21,6 +21,33 @@ public final class ParallelBt {
         } catch (Throwable t) { return null; }
     }
 
+    /** 在当前（已绑定 Run 的）线程里直接把 BT 下载跑起来（ParallelPick 选到 bt 后调用）。 */
+    public static void runBt(final Context ctx, final String magnet, final int[] pick, final LiveTask.Run r) {
+        String h = null;
+        try { h = TrackerBoost.hashOf(magnet); } catch (Throwable ignore) { }
+        if (h == null || h.length() == 0) h = String.valueOf(System.currentTimeMillis());
+        final File dir = new File(new File(ctx.getFilesDir(), "downloads"), "dl-" + h);
+        dir.mkdirs();
+        BtDownload.start(ctx, magnet, pick, dir, new BtDownload.Listener() {
+            public void onState(String s) {
+                r.stage = s;
+                if (r.name == null || r.name.length() == 0) r.name = s;
+            }
+            public void onProgress(long done, long total, long bps) {
+                r.done = done; r.total = total; r.rate = bps;
+            }
+            public void onDone(File d) {
+                r.running = false; r.finished = true;
+                LiveTask.RUNS.remove(r.key);
+            }
+            public void onError(String msg) {
+                r.running = false; r.finished = true;
+                r.stage = msg == null ? "" : msg;
+                LiveTask.RUNS.remove(r.key);
+            }
+        });
+    }
+
     public static LiveTask.Run start(final Context ctx, final String magnet, final int[] pick) {
         String h = null;
         try { h = TrackerBoost.hashOf(magnet); } catch (Throwable ignore) { }

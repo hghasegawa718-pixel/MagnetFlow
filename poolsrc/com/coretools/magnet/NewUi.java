@@ -2235,8 +2235,8 @@ public final class NewUi {
             // 主任务不受影响；若并行启动失败再退回排队
             try {
                 final String pmag = magnet;
-                com.coretools.magnet.ParallelBt.start(act, pmag, com.coretools.magnet.ParallelBt.pickOf(act));
-                toast(act, "当前任务继续跑，这条新磁力已并行开始（BT）");
+                com.coretools.magnet.ParallelPick.start(act, pmag);
+                toast(act, "当前任务继续跑，这条新磁力已并行开始选路");
                 SubmitLog.log("startMagnet busy -> parallel BT " + SubmitLog.shortOf(pmag));
                 return;
             } catch (Throwable ignorePar) { }

@@ -45,6 +45,32 @@ public final class LiveTask {
     public static java.util.List<Run> parallelRuns() {
         return new java.util.ArrayList<Run>(RUNS.values());
     }
+    // ---- 线程感知的字段访问器（smali 侧的静态字段读写都会被转换成调用这些方法）----
+    public static boolean g_running() { Run R = CUR.get(); return R != null ? R.running : running; }
+    public static void s_running(boolean v) { Run R = CUR.get(); if (R != null) { R.running = v; return; } running = v; }
+    public static boolean g_cancel() { Run R = CUR.get(); return R != null ? R.cancel : cancel; }
+    public static void s_cancel(boolean v) { Run R = CUR.get(); if (R != null) { R.cancel = v; return; } cancel = v; }
+    public static boolean g_paused() { Run R = CUR.get(); return R != null ? R.paused : paused; }
+    public static void s_paused(boolean v) { Run R = CUR.get(); if (R != null) { R.paused = v; return; } paused = v; }
+    public static boolean g_finished() { Run R = CUR.get(); return R != null ? R.finished : finished; }
+    public static void s_finished(boolean v) { Run R = CUR.get(); if (R != null) { R.finished = v; return; } finished = v; }
+    public static long g_done() { Run R = CUR.get(); return R != null ? R.done : done; }
+    public static void s_done(long v) { Run R = CUR.get(); if (R != null) { R.done = v; return; } done = v; }
+    public static long g_total() { Run R = CUR.get(); return R != null ? R.total : total; }
+    public static void s_total(long v) { Run R = CUR.get(); if (R != null) { R.total = v; return; } total = v; }
+    public static long g_rate() { Run R = CUR.get(); return R != null ? R.rate : rate; }
+    public static void s_rate(long v) { Run R = CUR.get(); if (R != null) { R.rate = v; return; } rate = v; }
+    public static long g_startAt() { Run R = CUR.get(); return R != null ? R.startAt : startAt; }
+    public static void s_startAt(long v) { Run R = CUR.get(); if (R != null) { R.startAt = v; return; } startAt = v; }
+    public static String g_name() { Run R = CUR.get(); return R != null ? R.name : name; }
+    public static void s_name(String v) { Run R = CUR.get(); if (R != null) { R.name = v == null ? "" : v; return; } name = v; }
+    public static String g_line() { Run R = CUR.get(); return R != null ? R.line : line; }
+    public static void s_line(String v) { Run R = CUR.get(); if (R != null) { R.line = v == null ? "" : v; return; } line = v; }
+    public static String g_stage() { Run R = CUR.get(); return R != null ? R.stage : stage; }
+    public static void s_stage(String v) { Run R = CUR.get(); if (R != null) { R.stage = v == null ? "" : v; return; } stage = v; }
+    public static String g_sMagnet() { Run R = CUR.get(); return R != null ? R.magnet : sMagnet; }
+    public static void s_sMagnet(String v) { Run R = CUR.get(); if (R != null) { R.magnet = v == null ? "" : v; return; } sMagnet = v; }
+
     public static void cancelRun(String key) {
         Run r = key == null ? null : RUNS.get(key);
         if (r != null) { r.cancel = true; r.paused = false; }
