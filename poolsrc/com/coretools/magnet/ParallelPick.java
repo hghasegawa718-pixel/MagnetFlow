@@ -40,8 +40,11 @@ public final class ParallelPick {
                     if ("bt".equals(line)) {
                         r.line = "bt"; r.stage = "准备中";
                         ParallelBt.runBt(ctx, magnet, ParallelBt.pickOf(ctx), r);
+                    } else if (line.length() > 0) {
+                        // 选到云线：同样并行下载（独立线程 Run；engine.download 回调写 Run）
+                        ParallelCloud.run(ctx, magnet, line, r, router);
                     } else {
-                        // 选到云线：先排队等主任务结束（主线槽空闲后 pending_queue 会拉起完整流程）
+                        // 选不出线：先排队等主任务结束（主线槽空闲后 pending_queue 会拉起完整流程）
                         r.running = false; r.finished = true;
                         LiveTask.RUNS.remove(r.key);
                         try {
