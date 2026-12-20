@@ -325,12 +325,11 @@ public final class CilizhaiV1 {
                 }
             } catch (Throwable ignore) { }
             if (real > 0 && size > 0 && real < size * 9 / 10) {
-                // 种子真实大小以多线路/元数据为准（BBB 实测原片 276,134,947，torbox 真下完）
-                // 磁力宅 high_res 只给 30,253,906（1/9）→ 不是原片，判本线失败换线
+                // zip 报告（START_HERE L14）：磁力宅影视种子只给低清转码（BBB 28.9MB）也算落盘成功。
+                // 之前“低清版拒收换线”让它永远走不到下载/补齐区间 → 改为接受（仍记 markLowResSeed 供选路参考）
                 if (btih != null) markLowResSeed(btih);
-                SubmitLog.log("cilizhai 低清版: link=" + real + " != seed=" + size + " → 拒收换线");
-                Log.w(TAG, "[cilizhai-v1] 磁力宅只给低清版 种子=" + size + " 直链=" + real + " -> 拒收换线");
-                return false;
+                SubmitLog.log("cilizhai 低清版(转码)接受: link=" + real + " seed=" + size);
+                Log.w(TAG, "[cilizhai-v1] 磁力宅给低清版 种子=" + size + " 直链=" + real + " → 接受(报告口径)");
             }
             if (real > 0) {
                 Log.i(TAG, "[cilizhai-v1] 直链实际长度=" + real
@@ -516,12 +515,40 @@ public final class CilizhaiV1 {
                 return 0;
             }
             Log.i(TAG, "[cilizhai-v1] 子文件 " + files.length() + " 个，选中 " + Settings.selIdxStatic);
-            // 3. 逐个下载选中文件
+            // 3. 逐个下载选中文件：先按“文件名”匹配（云端目录顺序和预览列表顺序不一致，
+            //    按序号会选错文件），匹配不上再退回按序号
             java.util.List<JSONObject> chosen = new java.util.ArrayList<JSONObject>();
-            for (int p : picks) {
-                if (p >= 1 && p <= files.length()) {
-                    JSONObject f = files.optJSONObject(p - 1);
-                    if (f != null) chosen.add(f);
+            java.util.List<String> want = new java.util.ArrayList<String>();
+            try {
+                String sn = Settings.selectedNames(null);
+                if (sn != null && sn.length() > 0) {
+                    for (String ln : sn.split("\n")) {
+                        int t = ln.lastIndexOf('\t');
+                        String nm = (t > 0 ? ln.substring(0, t) : ln).trim();
+                        if (nm.length() > 0) want.add(nm);
+                    }
+                }
+            } catch (Throwable ignore) { }
+            if (!want.isEmpty()) {
+                for (String wn : want) {
+                    for (int i = 0; i < files.length(); i++) {
+                        JSONObject f = files.optJSONObject(i);
+                        if (f == null) continue;
+                        String fn = f.optString("filename", f.optString("name", ""));
+                        String base = fn.contains("/") ? fn.substring(fn.lastIndexOf('/') + 1) : fn;
+                        if (wn.equals(fn) || wn.equals(base)) {
+                            if (!chosen.contains(f)) chosen.add(f);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (chosen.isEmpty()) {
+                for (int p : picks) {
+                    if (p >= 1 && p <= files.length()) {
+                        JSONObject f = files.optJSONObject(p - 1);
+                        if (f != null) chosen.add(f);
+                    }
                 }
             }
             if (chosen.isEmpty()) {
