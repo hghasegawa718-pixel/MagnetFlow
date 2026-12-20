@@ -3689,14 +3689,16 @@ public final class NewUi {
             }
             boolean switchedFromPick = pickStage && line.length() > 0 && !line.equals(pickedName);
             if (pickStage && !landed) {
-                pickShownAt = 0;
+                // 选路完成就收起：转去 BT 后没速度让用户自己从任务卡看出来，不再卡在雷达等落盘
+                if (pickShownAt == 0) pickShownAt = now;
                 if (switchedFromPick) {
-                    phase = "换线 → " + line + "（" + pickedName + " 没速度/判死） · 等首次落盘…";
-                    sub = "已自动换线，继续等字节落盘";
+                    phase = "换线 → " + line + "（" + pickedName + " 没速度/判死）";
+                    sub = "已自动换线";
                 } else {
-                    phase = "选路完成 · 选中 " + pickedName + " · 等首次落盘…";
-                    sub = "还没出现实际下载字节，雷达不收起";
+                    phase = "选路完成 · 选中 " + pickedName;
+                    sub = "已交给下载，雷达收起";
                 }
+                if (now - pickShownAt > 3500L) requestHide();
             } else if (pickStage) {
                 if (pickShownAt == 0) pickShownAt = now;
                 phase = (switchedFromPick ? "换线 → " + line : "选路完成 · 选中 " + pickedName)

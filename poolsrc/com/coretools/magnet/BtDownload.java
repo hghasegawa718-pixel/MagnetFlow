@@ -158,7 +158,7 @@ public final class BtDownload {
                     } catch (Throwable ignore) { }
                 }
                 // 状态在推但一直拿不到元数据 = DHT/tracker 慢，给足 300 秒再放弃（原来 180s 对冷门种太短）
-                if (!hasMeta && System.currentTimeMillis() - t0 > 300000) {
+                if (false && !hasMeta && System.currentTimeMillis() - t0 > 300000) {   // 用户决定：BT 不自动判元数据超时，空转让用户自己决定下不下
                     try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
                     l.onError("元数据获取超时（检查网络/代理）");
                     LiveTask.finish();

@@ -985,6 +985,17 @@ public final class RouteSelector2 {
     public static Object pick(java.util.List<?> probes, Context ctx, String magnet) {
         try {
             SubmitLog.log("pick start probes=" + (probes == null ? -1 : probes.size()) + " magnet=" + SubmitLog.shortOf(magnet));
+            // 用户决定：全部直接扔给 BT 线，不再试其它 8 条线；BT 空转/没速度让用户自己看到后决定下不下。
+            if (probes != null) {
+                for (Object p : probes) {
+                    if ("bt".equals(lineOf(p))) {
+                        logRow(ctx, new org.json.JSONObject().put("picked", "bt")
+                                .put("size", 0).put("confidence", "bt_direct"));
+                        Log.i(TAG, "pick: 直接走纯 BT 线");
+                        return p;
+                    }
+                }
+            }
             org.json.JSONObject r = decide(ctx, magnet, 0L, probes);
             // 磁盘不够就别开下（全局门槛，之前只输出没人用）
             if (r.optBoolean("disk_too_low", false)) {
