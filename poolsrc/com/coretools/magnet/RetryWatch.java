@@ -228,6 +228,8 @@ public final class RetryWatch {
                         long starveMs = cloudNeedWait ? 300_000L : 60_000L;
                         // 迅雷空转（status=1、0 字节）常见：120 秒无增长就判“下不了”，换下一条（候选里 xunlei 后面是 bt）
                         if ("xunlei".equals(running)) starveMs = 120_000L;
+                        // BT 也一样：180s 一点字节都不涨 = 没源/卡死，别永远拎着“下载中”空转
+                        if ("bt".equals(running)) starveMs = 180_000L;
                         // 网络切换/断网期间不判死：等网络恢复，stuckSince 顺延，避免把切网瞬断
                         // 当成线路失败（WIFI↔流量切换时必现的误换线）。
                         boolean netDown = false;
@@ -244,7 +246,7 @@ public final class RetryWatch {
                         // 慢速但仍在写、云端等待回源等），一律不再触发；只记录日志。
                         // 只有引擎自己返回失败（newFail=true，doDownload 那条）才会换线。
                         // 只有迅雷开“空转超时换线”：其它线维持“不自动换线”（之前误伤正常慢速下载）
-                        boolean timeout = "xunlei".equals(running) && starved;
+                        boolean timeout = ("xunlei".equals(running) || "bt".equals(running)) && starved;
                         if (grew) Log.i(TAG, "progress, keep waiting");
                         // 下一条 = 当前线路在候选里的后一位（不是数组下标 i）
                         String next = (idx + 1 < lines.length) ? lines[idx + 1] : "";
