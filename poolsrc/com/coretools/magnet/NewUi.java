@@ -3791,13 +3791,13 @@ public final class NewUi {
                     extra[ix] = why.length() > 9 ? why.substring(0, 9) : why;
                 } else if ("picked".equals(stt)) {
                     st[ix] = ST_PICKED;
-                    extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "试" + tms + "ms" : "选中");
+                    extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "无实测·试" + tms + "ms" : "选中");
                 } else if (bps > 0) {
                     st[ix] = ST_OK;
                     extra[ix] = human(bps) + "/s";
                 } else if ("trial".equals(stt)) {
                     st[ix] = ST_OK;
-                    extra[ix] = tms > 0 ? "试" + tms + "ms" : "试OK";
+                    extra[ix] = tms > 0 ? "无实测·试" + tms + "ms" : "试OK";
                 } else if ("alive".equals(stt) || "speed".equals(stt)) {
                     st[ix] = ST_OK;
                 }

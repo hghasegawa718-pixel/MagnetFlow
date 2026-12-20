@@ -1161,11 +1161,13 @@ public final class RouteSelector2 {
      * 用户要求：先试云端，云端都下不了才用纯 BT —— 因为移动网络下 BT 基本没速度。
      */
     private static int kindOf(String line) {
+        // 全部线路都是 0 实测时，不再优先云盘（它们只是“试提交 OK”，实测常常 0 B/s、
+        // 等几分钟转存还失败：seedr 450ms 试提交 → 选中后一直 0 速度）。
+        // 此时优先本地/直连线路（xunlei/p2sp/webseed/bt），云盘垫后。
         if (line == null) return 2;
         if ("pikpak".equals(line) || "terabox".equals(line) || "torbox".equals(line)
-                || "seedr".equals(line) || "cilizhai".equals(line)) return 0;
-        if ("bt".equals(line)) return 2;
-        return 1;
+                || "seedr".equals(line) || "cilizhai".equals(line)) return 1;
+        return 0;
     }
 
     /** 这些线路最终写手机磁盘，容量等于本地可用空间。 */
