@@ -1690,14 +1690,18 @@ public final class NewUi {
         // 新磁力必须清掉上一条种子的文件勾选：sel_idx 是持久化的，
         // 上一条多文件种子留下 picks=7 会污染 BBB 这种单文件任务，
         // 造成 torbox 已 createtorrent 成功却报“选中文件不在种子内”。
-        try {
-            Settings.setSelectedIdx(act, "");
-            Settings.setSelectedTotal(act, 0);
-            Settings.setSelectedNames(act, "");
-        } catch (Throwable ignore) { }
-        // 新任务开始：清掉上一任务残留的 ctl_cancel/ctl_pause（否则 probeAll 全是
-        // LineProbe("skipped")，选路显示"云端不可用"、picked none）
-        try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
+        // 下载中也能解析新磁力：只有槽空闲时才清上一任务的勾选/取消标记；
+        // 正在下载时清 ctl_cancel 会打断在跑的取消/停止状态，清勾选会污染它的容量判断。
+        if (!LiveTask.taskSlotBusy()) {
+            try {
+                Settings.setSelectedIdx(act, "");
+                Settings.setSelectedTotal(act, 0);
+                Settings.setSelectedNames(act, "");
+            } catch (Throwable ignore) { }
+            // 新任务开始：清掉上一任务残留的 ctl_cancel/ctl_pause（否则 probeAll 全是
+            // LineProbe("skipped")，选路显示"云端不可用"、picked none）
+            try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
+        }
         final AlertDialog wait = new AlertDialog.Builder(act)
                 .setTitle("正在抓种子元数据")
                 .setMessage("通过 DHT/peer 获取文件列表，通常 10~30 秒…")
