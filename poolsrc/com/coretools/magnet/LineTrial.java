@@ -1285,14 +1285,16 @@ final class LineTrial {
         com.xunlei.downloadlib.parameter.XLTaskInfo info =
                 new com.xunlei.downloadlib.parameter.XLTaskInfo();
         boolean alive = false; int st = 0; int err = 0;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 12; i++) {
             int q = loader.getTaskInfo(tid, 0, info);
             st = info.mTaskStatus; err = info.mErrorCode;
             if (err != 0) break;
             // 死种误判：之前 status==2 就算 alive —— 死种建任务后 status 也会先变 2，
             // 但永远拿不到元数据/字节。必须真拿到文件大小或下载字节才算活。
             // 死种也有 mFileSize（元数据），但永远没有字节 —— 只认 mDownloadSize 才是真能下。
-            if (info.mDownloadSize > 0) { alive = true; break; }
+            // 但实测 mDownloadSize == mFileSize 时那只是 .torrent 元数据，不是内容字节；
+            // 只有 mDownloadSize > mFileSize 才是真内容有吞吐（否则选路误判成“活”）。
+            if (info.mFileSize > 0 && info.mDownloadSize > info.mFileSize) { alive = true; break; }
             if (st == 3 || st == 4) break;
             Thread.sleep(1200);
         }
@@ -1321,7 +1323,10 @@ final class LineTrial {
             r.kind = "dead"; r.reason = "xunlei status=" + st + " err=" + err
                     + " dl=" + info.mDownloadSize + " size=" + info.mFileSize;
         } else {
-            r.kind = "temp"; r.reason = "xunlei 10s 未见元数据";
+            r.kind = "temp";
+            r.reason = (info.mDownloadSize > 0
+                    ? "迅雷 14s 只拿到元数据、0 内容字节（无速度）"
+                    : "xunlei 14s 未见元数据");
         }
         return r;
     }
