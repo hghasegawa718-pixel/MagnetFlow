@@ -362,6 +362,7 @@ final class LineTrial {
         } catch (Throwable ignore) { }
         if (accs.isEmpty()) return null;
         Result last = null;
+        boolean purged = false;
         for (int ai = 0; ai < accs.size() && ai < 6; ai++) {
             String[] acc = accs.get(ai);
             String tok = acc[2];
@@ -401,6 +402,31 @@ final class LineTrial {
             if (noSpace) {
                 boolean spaceFull = rp.toLowerCase().contains("not_enough_space")
                         || rp.toLowerCase().contains("no_space");
+                // 号里旧任务占着空间（不是这个种子太大）：先清 seedr 云端旧任务/文件，再重试一次
+                if (!purged) {
+                    purged = true;
+                    try { com.coretools.magnet.SeedrPurge.purgeAll(ctx); } catch (Throwable ignore) { }
+                    try {
+                        String resp3 = postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
+                                + enc(tok) + "&func=add_torrent", body, null);
+                        if (resp3 != null) {
+                            JSONObject j3 = new JSONObject(resp3);
+                            long id3 = j3.optLong("user_torrent_id", -1);
+                            JSONObject wt3 = j3.optJSONObject("wt");
+                            if (id3 <= 0 && wt3 != null) id3 = wt3.optLong("id", -1);
+                            String rp3 = String.valueOf(j3.optString("reason_phrase", "")).toLowerCase();
+                            boolean ns3 = rp3.contains("wishlist") || rp3.contains("not_enough_space") || rp3.contains("no_space");
+                            if (id3 > 0 && !ns3 && (j3.optBoolean("success", false) || wt3 != null)) {
+                                r.ok = true;
+                                sTok.put("seedr", tok);
+                                sTid.put("seedr", id3);
+                                sSeedrBestEmail = acc[0] == null ? "" : acc[0];
+                                try { speedProbeSeedr(ctx, tok, magnet, id3); } catch (Throwable ignore) { }
+                                return r;
+                            }
+                        }
+                    } catch (Throwable ignore) { }
+                }
                 // wishlist/queue_full 也让容量类目承接，别再归 temp 后显示成“无号可用”
                 r.kind = "full";
                 r.reason = (spaceFull ? "账号空间不足(" : "账号队列/空间满(") + rp + ")，非死种";
