@@ -22,6 +22,7 @@ public final class ParallelPick {
         r.running = true;
         r.startAt = System.currentTimeMillis();
         LiveTask.RUNS.put(r.key, r);
+        try { NewUi.showParallelRadar(); } catch (Throwable ignore) { }
         Thread t = new Thread(new Runnable() {
             public void run() {
                 LiveTask.attachRun(r);

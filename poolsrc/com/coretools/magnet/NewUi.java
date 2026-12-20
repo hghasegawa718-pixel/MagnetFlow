@@ -787,6 +787,18 @@ public final class NewUi {
                                         + (pr.stage != null && pr.stage.length() > 0 ? "  ·  " + pr.stage : ""),
                                 11, INK2, Typeface.NORMAL),
                                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        final TextView pp = label(act, pr.paused ? "继续" : "暂停", 11, INK2, Typeface.BOLD);
+                        LinearLayout.LayoutParams pplp2 = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        pplp2.rightMargin = dp(act, 12);
+                        pr1.addView(pp, pplp2);
+                        pp.setOnClickListener(new View.OnClickListener() {
+                            public void onClick(View v) {
+                                if (pr.paused) { com.coretools.magnet.LiveTask.resumeRun(pr.key); toast(act, "并行任务继续"); }
+                                else { com.coretools.magnet.LiveTask.pauseRun(pr.key); toast(act, "并行任务已暂停"); }
+                                try { if (sRefresh != null) sRefresh.run(); } catch (Throwable ignore) { }
+                            }
+                        });
                         TextView pc = label(act, "取消", 11, BAD, Typeface.BOLD);
                         pr1.addView(pc);
                         pc.setOnClickListener(new View.OnClickListener() {
@@ -3519,6 +3531,11 @@ public final class NewUi {
     // ======================= 选路炫酷 HUD（雷达动画遮罩） =======================
 
     private static volatile RouteHudOverlay sHudOverlay;
+
+    /** 并行任务选路时也弹出雷达（和主线同一套 overlay，读 routehud.json 快照）。 */
+    public static void showParallelRadar() {
+        try { if (sHudOverlay != null) { sHudOverlay.showAndReset(); } } catch (Throwable ignore) { }
+    }
     private static volatile android.view.View sProbeLogScroll;   // 页面里那个“=== 探测”文本块
 
     /**

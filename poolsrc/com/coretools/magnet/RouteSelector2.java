@@ -1005,14 +1005,6 @@ public final class RouteSelector2 {
             logRow(ctx, r);
             // 全部线路本轮都没实测到字节（bps=0）→ 不自动开下：
             // 试提交 OK、试提交快都不等于这条种子能下（用户明确要求：没实测速度别选上）。
-            if (r.optBoolean("no_verified", false)) {
-                // 全都测不到速度：别选云线空等，直接兜底纯 BT（本地 P2P，有 peer 就能下）
-                Log.w(TAG, "no_verified: 没有实测速度 → 直接转纯 BT");
-                for (Object p : probes) {
-                    if ("bt".equals(lineOf(p))) return p;
-                }
-                return null;
-            }
             if (!"none".equals(picked)) {
                 for (Object p : probes) if (picked.equals(lineOf(p))) return p;
             }
