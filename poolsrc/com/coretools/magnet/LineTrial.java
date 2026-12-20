@@ -973,9 +973,8 @@ final class LineTrial {
                                     } catch (Throwable ignore) { }
                                     long bps0 = rangeSpeedTbx(dl0, nd0);
                                     if (bps0 > 0) {
-                                        sLastBps.put("terabox", bps0); sLastBpsAt.put("terabox", System.currentTimeMillis());
-                                        RouteStats.record(ctx, "terabox", bps0, 1000L, true);
-                                        SubmitLog.log("terabox speed bps(已有文件)=" + bps0);
+                                        // 这是账号里别的旧文件的速度，不是本种子的实测 → 不记 sLastBps/RouteStats（否则选路把它当本种子速度）
+                                        SubmitLog.log("terabox speed bps(已有文件)=" + bps0 + "（他文件，不计本种子）");
                                         break;
                                     }
                                 }
@@ -1036,9 +1035,7 @@ final class LineTrial {
                                         } catch (Throwable ignore) { }
                                         long bps2 = rangeSpeedTbx(dl, nd2);
                                         if (bps2 > 0) {
-                                            sLastBps.put("terabox", bps2); sLastBpsAt.put("terabox", System.currentTimeMillis());
-                                            RouteStats.record(ctx, "terabox", bps2, 1000L, true);
-                                            SubmitLog.log("terabox speed bps(已有文件)=" + bps2);
+                                            SubmitLog.log("terabox speed bps(已有文件)=" + bps2 + "（他文件，不计本种子）");
                                             break;
                                         }
                                     }
