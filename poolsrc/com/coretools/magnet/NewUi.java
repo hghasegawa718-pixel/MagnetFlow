@@ -1120,15 +1120,36 @@ public final class NewUi {
                     if (!sMulti) refreshDone.run();
                     try {
                         if (!LiveTask.running && !LiveTask.taskSlotBusy()) {
-                            java.io.File pf = new java.io.File(act.getFilesDir(), "pending_magnet.txt");
-                            if (pf.exists() && pf.length() > 0) {
-                                java.io.FileInputStream fi = new java.io.FileInputStream(pf);
-                                byte[] buf = new byte[(int) pf.length()];
-                                int n = fi.read(buf); fi.close(); pf.delete();
+                            // 兼容旧单条 pending_magnet.txt
+                            java.io.File pfOld = new java.io.File(act.getFilesDir(), "pending_magnet.txt");
+                            if (pfOld.exists() && pfOld.length() > 0) {
+                                java.io.FileInputStream fi = new java.io.FileInputStream(pfOld);
+                                byte[] buf = new byte[(int) pfOld.length()];
+                                int n = fi.read(buf); fi.close(); pfOld.delete();
                                 String pm = n > 0 ? new String(buf, 0, n, "UTF-8").trim() : "";
-                                if (pm.length() > 0) {
-                                    SubmitLog.log("pending start " + SubmitLog.shortOf(pm));
-                                    startMagnet(act, pm);
+                                if (pm.length() > 0) { SubmitLog.log("pending start " + SubmitLog.shortOf(pm)); startMagnet(act, pm); }
+                            } else {
+                                java.io.File qf = new java.io.File(act.getFilesDir(), "pending_queue.jsonl");
+                                if (qf.exists() && qf.length() > 0) {
+                                    java.util.List<String> lines = new java.util.ArrayList<String>();
+                                    java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                                            new java.io.FileInputStream(qf), "UTF-8"));
+                                    String ln; while ((ln = br.readLine()) != null) if (ln.trim().length() > 0) lines.add(ln);
+                                    br.close();
+                                    if (!lines.isEmpty()) {
+                                        String first = lines.remove(0);
+                                        java.io.FileOutputStream fo = new java.io.FileOutputStream(qf, false);
+                                        for (String r : lines) fo.write((r + "\n").getBytes("UTF-8"));
+                                        fo.close();
+                                        try {
+                                            org.json.JSONObject q = new org.json.JSONObject(first);
+                                            String qm = q.optString("m", "");
+                                            Settings.setSelectedIdx(act, q.optString("idx", ""));
+                                            Settings.setSelectedTotal(act, q.optInt("tot", 0));
+                                            Settings.setSelectedNames(act, q.optString("names", ""));
+                                            if (qm.length() > 0) { SubmitLog.log("pending queue start " + SubmitLog.shortOf(qm)); startMagnet(act, qm); }
+                                        } catch (Throwable ignoreQ) { }
+                                    }
                                 }
                             }
                         }
@@ -2173,14 +2194,27 @@ public final class NewUi {
         // 造成 picked 线路与实际任务串线、卡片丢失、云端清理错对象。整个生命周期只允许一条。
         if (!LiveTask.tryAcquireTaskSlot(magnet)) {
             String cur = LiveTask.taskSlotMagnet();
-            // 下载中提交新磁力：不丢，排队到当前任务结束自动开始（解析预览照常可用）
+            // 下载中提交新磁力：不丢，按提交顺序排队（含这条自己的文件勾选快照），
+            // 当前任务结束、槽空闲时自动开始（解析预览可以同时进行）
             try {
-                java.io.File pf = new java.io.File(act.getFilesDir(), "pending_magnet.txt");
-                java.io.FileOutputStream fo = new java.io.FileOutputStream(pf, false);
-                fo.write(magnet.getBytes("UTF-8"));
+                org.json.JSONObject q = new org.json.JSONObject();
+                q.put("m", magnet);
+                q.put("idx", Settings.selectedIdx(act));
+                q.put("tot", Settings.selectedTotal());
+                q.put("names", Settings.selectedNames(act));
+                java.io.File pf = new java.io.File(act.getFilesDir(), "pending_queue.jsonl");
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(pf, true);
+                fo.write((q.toString() + "\n").getBytes("UTF-8"));
                 fo.close();
-                toast(act, "当前任务还在跑：这条已排队，结束后自动开始");
-                SubmitLog.log("startMagnet busy -> queued " + SubmitLog.shortOf(magnet));
+                int cnt = 0;
+                try {
+                    java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                            new java.io.FileInputStream(pf), "UTF-8"));
+                    String ln; while ((ln = br.readLine()) != null) if (ln.trim().length() > 0) cnt++;
+                    br.close();
+                } catch (Throwable ignore3) { }
+                toast(act, "当前任务还在跑：已排队（第 " + Math.max(1, cnt) + " 条），轮到时自动开始");
+                SubmitLog.log("startMagnet busy -> queued " + SubmitLog.shortOf(magnet) + " q=" + cnt);
             } catch (Throwable ignore2) {
                 toast(act, "上一条磁力仍在解析/下载，请等它结束" + (cur.length() > 0 ? "后再提交" : ""));
             }
