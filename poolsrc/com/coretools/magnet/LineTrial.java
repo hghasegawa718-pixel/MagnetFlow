@@ -736,6 +736,17 @@ final class LineTrial {
         b.put("upload_type", "UPLOAD_TYPE_URL");
         JSONObject u = new JSONObject();
         u.put("url", magnet);
+        // 官方安卓客户端选文件时在 url.files 里传种子内文件索引（String 数组）；
+        // 不传=空数组=整包，服务端按整包占容量（6GB 免费号放不下 11.2GB）。
+        try {
+            int[] pkPick = com.coretools.magnet.Settings.selectedFiles();
+            if (pkPick != null && pkPick.length > 0) {
+                org.json.JSONArray pfa = new org.json.JSONArray();
+                for (int pi = 0; pi < pkPick.length; pi++) pfa.put(String.valueOf(pkPick[pi] - 1));
+                u.put("files", pfa);
+                android.util.Log.i("PikpakPick", "url.files=" + pfa.toString());
+            }
+        } catch (Throwable ignore) { }
         b.put("url", u);
         b.put("folder_type", "DOWNLOAD");
         b.put("parent_id", "");

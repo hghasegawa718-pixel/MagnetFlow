@@ -516,7 +516,10 @@ public final class RouteSelector2 {
                 continue;
             }
             Cap cap = capOf(c.line);
-            long needSize = isDiskLine(c.line) ? (pickSize > 0 ? pickSize : effSize) : effSize;
+            // 实测：pikpak 带 url.files 后云端只存选中文件（1 项 134933309 字节，下载 done/134MB），
+            // 所以只有 pikpak 可以在部分选中时按选中大小算容量；其余云盘仍按整包。
+            long needSize = ("pikpak".equals(c.line) || isDiskLine(c.line))
+                    ? (pickSize > 0 ? pickSize : effSize) : effSize;
             if (needSize > 0 && cap.maxFree > 0 && needSize > cap.maxFree) {
                 rec.put("drop", "容量不足(" + mb(cap.maxFree) + "MB < " + mb(needSize) + "MB)");
                 dropArr.put(rec);

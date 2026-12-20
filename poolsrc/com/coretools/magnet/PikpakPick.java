@@ -496,6 +496,17 @@ public final class PikpakPick {
         body.put("upload_type", "UPLOAD_TYPE_URL");
         JSONObject u = new JSONObject();
         u.put("url", magnet);
+        // 官方安卓客户端选文件时在 url.files 里传种子内文件索引（String 数组）；
+        // 不传=空数组=整包，服务端按整包占容量（6GB 免费号放不下 11.2GB）。
+        try {
+            int[] pkPick = com.coretools.magnet.Settings.selectedFiles();
+            if (pkPick != null && pkPick.length > 0) {
+                org.json.JSONArray pfa = new org.json.JSONArray();
+                for (int pi = 0; pi < pkPick.length; pi++) pfa.put(String.valueOf(pkPick[pi] - 1));
+                u.put("files", pfa);
+                android.util.Log.i("PikpakPick", "url.files=" + pfa.toString());
+            }
+        } catch (Throwable ignore) { }
         body.put("url", u);
         body.put("folder_type", "DOWNLOAD");
         body.put("parent_id", "");
@@ -589,7 +600,12 @@ public final class PikpakPick {
         // 只有本次按名字选了文件（sel_names 非空）才等“列表凑够 sel_total”。
         // 否则 sel_total 是上一个别的任务的陈旧值（实测 10），而这个种子云端实际只有 4 个文件，
         // 会永远 “云端列表不全 4/10” 重拉 5 次 → 下载一直 0 B。
-        int want = Settings.selectedNames(null).length() > 0 ? Settings.selectedTotal() : 0;
+        int want = 0;
+        try {
+            int[] pkSel2 = Settings.selectedFiles();
+            if (pkSel2 != null && pkSel2.length > 0) want = pkSel2.length;   // url.files 生效后云端只有选中文件
+            else if (Settings.selectedNames(null).length() > 0) want = Settings.selectedTotal();
+        } catch (Throwable ignore) { }
         int tries = 0;
         while (want > 0 && out.size() < want && tries < 5) {
             tries++;
