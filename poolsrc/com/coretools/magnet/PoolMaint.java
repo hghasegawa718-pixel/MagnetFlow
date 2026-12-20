@@ -1019,6 +1019,19 @@ public final class PoolMaint {
         Object detail = p.getClass().getField("detail").get(p);
         String d = detail == null ? "" : String.valueOf(detail);
         r.ok = d.contains("有效") || d.contains("空间");
+        // 实测：user_status 体检查得出“有效”，但真正 cloud/up_magnet_520 / add_magnet_5329 返回 E_INVALID_TOKEN。
+        // 账号页的“可用”要按实际用的接口再确认一次。
+        if (r.ok) {
+            try {
+                org.json.JSONObject cf = com.coretools.magnet.CilizhaiV1.callPublic(tok.trim(),
+                        "cloud/get_files_h5", new String[]{"offset", "0", "limit", "1", "path", "/"});
+                String code = cf == null ? "" : String.valueOf(cf.optString("code", ""));
+                if (code.toUpperCase().contains("INVALID_TOKEN")) {
+                    r.ok = false; r.unknown = false;
+                    r.note = "trial 接口 E_INVALID_TOKEN（user_status 却通过）";
+                }
+            } catch (Throwable ignore) { }
+        }
         // 引擎 detail 的格式是“空间 space_used MB / space_size MB”（已用/总量）。
         // ★ mg133 曾把 “空间 0MB/1150976MB”（已用 0 = 空的）当成“空间满” → ok=false+unknown
         //   → 磁力宅明明 token 有效却一路显示 0/1 可用。这里改回按 已用>=总量（剩余<64MB）判。
