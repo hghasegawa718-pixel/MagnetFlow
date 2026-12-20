@@ -399,7 +399,10 @@ final class LineTrial {
                 return r;
             }
             if (noSpace) {
-                r.kind = "temp"; r.reason = "账号队列/空间满(" + rp + ")，非死种";
+                boolean spaceFull = rp.toLowerCase().contains("not_enough_space")
+                        || rp.toLowerCase().contains("no_space");
+                r.kind = spaceFull ? "full" : "temp";
+                r.reason = (spaceFull ? "账号空间不足(" : "账号队列/空间满(") + rp + ")，非死种";
                 if (tok != null) markCool(ctx, "seedr", tok);
             } else classify(r, resp);
             last = r;

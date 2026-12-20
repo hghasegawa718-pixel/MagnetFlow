@@ -439,16 +439,16 @@ public final class RouteSelector2 {
             Log.w(TAG, "realSizeOf fail " + t);
         }
         long effSize = realSize > 0 ? realSize : (size > 0 ? size : maxProbeSize);
-        // 用户只选中了部分文件：容量筛选要按「选中文件总大小」算，而不是整个种子大小。
-        // 实测 11.2GB 的种子只选了一个小文件，却被 seedr(2GB)/pikpak(6GB) 判容量不足丢弃。
+        // 用户只选中了部分文件：只影响「本地直连/bt 线路」的容量判断（本地只落选中文件）。
+        // 云盘线路（pikpak/seedr/torbox/terabox/cilizhai）依旧按整包算：
+        // PikPak 官方帮助明确「不能只保存 torrent 里的部分文件，建任务前不能选文件」；
+        // 实测选中 128MB 文件后 pikpak 仍回 space、seedr 回 not_enough_space。
+        long pickSize = 0;
         try {
             if (Settings.partialPick()) {
                 Settings.selectedNames(ctx);
-                long pickSz0 = Settings.selectedBytes();
-                if (pickSz0 > 0) {
-                    Log.i(TAG, "partialPick size: seed=" + effSize + " -> selected=" + pickSz0);
-                    effSize = pickSz0;
-                }
+                pickSize = Settings.selectedBytes();
+                if (pickSize > 0) Log.i(TAG, "partialPick size: seed=" + effSize + " -> selected=" + pickSize);
             }
         } catch (Throwable ignore) { }
 
@@ -516,8 +516,9 @@ public final class RouteSelector2 {
                 continue;
             }
             Cap cap = capOf(c.line);
-            if (effSize > 0 && cap.maxFree > 0 && effSize > cap.maxFree) {
-                rec.put("drop", "容量不足(" + mb(cap.maxFree) + "MB < " + mb(effSize) + "MB)");
+            long needSize = isDiskLine(c.line) ? (pickSize > 0 ? pickSize : effSize) : effSize;
+            if (needSize > 0 && cap.maxFree > 0 && needSize > cap.maxFree) {
+                rec.put("drop", "容量不足(" + mb(cap.maxFree) + "MB < " + mb(needSize) + "MB)");
                 dropArr.put(rec);
                 continue;
             }

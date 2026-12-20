@@ -367,6 +367,7 @@ public final class TorboxV1 {
         long deadline = System.currentTimeMillis() + TRANSFER_TIMEOUT_MS;
         int notFound = 0;
         int stalled = 0;
+        int checking = 0;
         long curId = torrentId;
         while (System.currentTimeMillis() < deadline) {
             if (LiveTask.cancelled()) {
@@ -389,6 +390,16 @@ public final class TorboxV1 {
                                 + " progress=" + progress + " size=" + sz);
                         // picked 后长期 stalled(no seeds) 时原逻辑会等满 10 分钟，用户看到“卡死”。
                         // 连续 12 次（约 60s）无做种就明确失败，让 RetryPlan/失败卡继续处理。
+                        if ("checking".equalsIgnoreCase(state)) {
+                            checking++;
+                            if (checking >= 24) {
+                                Log.w(TAG, "[torbox-v1] checking 120s 未就绪，放弃等待");
+                                RetryPlan.noteFailure("torbox checking 120s 未就绪");
+                                return null;
+                            }
+                        } else {
+                            checking = 0;
+                        }
                         if ("stalled".equalsIgnoreCase(state)
                                 || "stalled (no seeds)".equalsIgnoreCase(state)) {
                             stalled++;
