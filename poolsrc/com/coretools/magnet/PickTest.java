@@ -125,7 +125,7 @@ public final class PickTest {
                     if (par2 != null && par2.length() > 10) {
                         Log.i(TAG, "PAR2 pick start " + SubmitLog.shortOf(par2));
                         final com.coretools.magnet.LiveTask.Run r2 = com.coretools.magnet.ParallelPick.start(ctx, par2);
-                        if (par2cancel > 0) {
+                        if (r2 != null && par2cancel > 0) {
                             new Thread(new Runnable() { public void run() {
                                 try {
                                     Thread.sleep(par2cancel * 1000L);

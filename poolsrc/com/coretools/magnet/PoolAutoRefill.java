@@ -21,15 +21,14 @@ public final class PoolAutoRefill {
         if (err != null && err.contains("12")) sCooldown = COOLDOWN_RATE_LIMIT_MS;
     }
 
-    public static void start(final Context ctx) {
+    public static synchronized void start(final Context ctx) {
         if (sStarted) return;
-        sStarted = true;
         final Context app = ctx.getApplicationContext();
         final Thread t = new Thread(new Runnable() {
             public void run() {
                 Log.i(TAG, "watcher up");
                 sleep(60_000L);
-                while (true) {
+                while (!Thread.currentThread().isInterrupted()) {
                     try {
                         tick(app);
                     } catch (Throwable e) {
@@ -37,18 +36,21 @@ public final class PoolAutoRefill {
                     }
                     sleep(5 * 60_000L);
                 }
+                synchronized (PoolAutoRefill.class) { sStarted = false; }
             }
         }, "pool-watch");
         t.setDaemon(true);
         t.start();
+        sStarted = true;
     }
 
     private static void tick(Context ctx) {
         if (PoolMaint.isRunning()) { Log.i(TAG, "maint in flight, skip"); return; }
         if (System.currentTimeMillis() - sLastAttempt < sCooldown) { Log.i(TAG, "cooldown, skip"); return; }
-        sLastAttempt = System.currentTimeMillis();
-        Log.i(TAG, "maint cycle start");
-        PoolMaint.runAll(ctx, true);
+        if (PoolMaint.runAll(ctx, true, null)) {
+            sLastAttempt = System.currentTimeMillis();
+            Log.i(TAG, "maint cycle start");
+        }
     }
 
     private static void sleep(long ms) {

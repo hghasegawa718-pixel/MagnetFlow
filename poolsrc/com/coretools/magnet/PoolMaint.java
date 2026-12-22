@@ -81,9 +81,7 @@ public final class PoolMaint {
     private static long sCapBlockedUntil;
     private static final long CAP_TTL = 5 * 60 * 1000L;
     private static final long CAP_BLOCK = 10 * 60 * 1000L;
-    private static volatile boolean sRunning;
-
-    private static volatile long sStartedAt;
+    private static final java.util.concurrent.atomic.AtomicBoolean RUNNING = new java.util.concurrent.atomic.AtomicBoolean();
 
     /** 给自检用的只读快照。 */
     public static java.util.Map<String, String> statusSnapshot(Context ctx) {
@@ -107,16 +105,45 @@ public final class PoolMaint {
     }
 
     public static boolean isRunning() {
-        // 卡死保护：正常一轮最多几分钟，超过 20 分钟视为异常并放行下一轮
-        if (sRunning && sStartedAt > 0 && System.currentTimeMillis() - sStartedAt > 20 * 60 * 1000L) {
-            Log.w(TAG, "cycle stuck >20min, force reset");
-            sRunning = false;
-        }
-        return sRunning;
+        return RUNNING.get();
     }
 
     /** refill=false 只体检+清死号；true 再补号。 */
     public static void runAll(final Context ctx, final boolean mayRefill) {
+        runAll(ctx, mayRefill, null);
+    }
+
+    /** true 表示已接收，回调在本轮收尾后执行一次；false 表示没有启动，不回调。 */
+    public static boolean runAll(final Context ctx, final boolean mayRefill, final Runnable onComplete) {
+        if (ctx == null || !RUNNING.compareAndSet(false, true)) return false;
+        try {
+            final Context app = ctx.getApplicationContext();
+            new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        runCycle(app, mayRefill);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "cycle failed: " + t.getClass().getSimpleName());
+                    } finally {
+                        RUNNING.set(false);
+                        if (onComplete != null) {
+                            try { onComplete.run(); }
+                            catch (Throwable t) { Log.w(TAG, "completion callback failed"); }
+                        }
+                    }
+                }
+            }, "pool-maint").start();
+            return true;
+        } catch (Throwable t) {
+            RUNNING.set(false);
+            Log.w(TAG, "start failed: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static void runCycle(final Context ctx, boolean mayRefill) {
+        BUF.setLength(0);
+        STATUS.clear();
         final boolean refill = mayRefill && Settings.autoRefill(ctx);
         sCtx = ctx.getApplicationContext();
         for (String l : LINES) {
@@ -126,47 +153,33 @@ public final class PoolMaint {
         }
         SKIPPED.clear();
         pruneOldBaks(ctx);
-        if (isRunning()) { log("already running"); return; }
-        sRunning = true;
-        sStartedAt = System.currentTimeMillis();
         sHeadlessTries = 0;
-        new Thread(new Runnable() {
-            public void run() {
-                BUF.setLength(0);
-                STATUS.clear();
-                android.os.PowerManager.WakeLock wl = null;
-                try {
-                    // 体检轮开 partial WakeLock：熄屏后 Android 会把后台进程丢进 freezer，
-                    // pool-maint 线程会卡在 do_freezer_trap（实测 wchan），一轮永远跑不完。
-                    try {
-                        android.os.PowerManager pm = (android.os.PowerManager)
-                                ctx.getSystemService(Context.POWER_SERVICE);
-                        wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,
-                                "magnetflow:poolmaint");
-                        wl.setReferenceCounted(false);
-                        wl.acquire(3 * 60 * 60 * 1000L);
-                    } catch (Throwable ignore) { }
-                } catch (Throwable ignore) { }
-                try {
-                    final Context app = ctx;
-                    Thread warm = new Thread(new Runnable() {
-                        public void run() { pkCaptcha(); }
-                    }, "cap-warm");
-                    warm.start();
-                    for (String line : LINES) doLine(ctx, line, refill);
-                } catch (Throwable t) {
-                    log("FATAL " + root(t));
-                } finally {
-                    sRunning = false;
-                    dump(ctx);
-                    if (Settings.autoClean(ctx)) {
-                        try { CloudCleanup.run(ctx); } catch (Throwable t) { log("cleanup " + t); }
-                    } else log("cleanup: 已关闭（设置里可开）");
-                    try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable ignore) { }
-                    log("=== DONE ===");
-                }
+        android.os.PowerManager.WakeLock wl = null;
+        try {
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "magnetflow:poolmaint");
+                wl.setReferenceCounted(false);
+                wl.acquire(3 * 60 * 60 * 1000L);
+            } catch (Throwable ignore) { }
+            try {
+                Thread warm = new Thread(new Runnable() {
+                    public void run() { pkCaptcha(); }
+                }, "cap-warm");
+                warm.start();
+                for (String line : LINES) doLine(ctx, line, refill);
+            } catch (Throwable t) {
+                log("FATAL " + root(t));
+            } finally {
+                dump(ctx);
+                if (Settings.autoClean(ctx)) {
+                    try { CloudCleanup.run(ctx); } catch (Throwable t) { log("cleanup " + t); }
+                } else log("cleanup: 已关闭（设置里可开）");
+                log("=== DONE ===");
             }
-        }, "pool-maint").start();
+        } finally {
+            try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable ignore) { }
+        }
     }
 
     private static void doLine(Context ctx, String line, boolean refill) {
@@ -196,7 +209,7 @@ public final class PoolMaint {
                     if ("pikpak".equals(line)) {
                         JSONObject sj = pkSigninPwd(rk, rpwd);
                         if (sj != null && sj.optString("access_token", "").length() > 20) {
-                            saveTokens(ctx, "pikpak", rk, sj);
+                            saveTokens(ctx, "pikpak", rk, sj, a.get("password"));
                             got = true;
                         }
                     } else {
@@ -310,16 +323,6 @@ public final class PoolMaint {
                         .putLong("clz_ok_at", System.currentTimeMillis()).apply();
             } catch (Throwable ignore) { }
         }
-        HealthReport.record(ctx, line, ok, usable, dead.size(), pool.size(),
-                sRegionBlocked ? "区域受限" : (netDown ? "网络不通" : ""));
-        if (sRegionBlocked && usable == 0) {
-            log("  status kept (区域受限，不清零)");
-            SKIPPED.put(line, "区域受限");
-        } else if (netDown) {
-            log("  status kept (网络不通/未开 VPN，本轮跳过，不是号坏)");
-            SKIPPED.put(line, "网络不通");
-        }
-        else STATUS.put(line, usable + "|" + tgt + "|" + before + "|" + dead.size());
         for (Map<String, String> d : dead) {
             String key = tokenKey ? String.valueOf(d.get("token")) : String.valueOf(d.get("email"));
             if (key != null && key.length() >= 5 && !"?".equals(key)) denyAdd(ctx, line, key);
@@ -329,25 +332,36 @@ public final class PoolMaint {
         if (refill) {
             if (netDown) {
                 log("  refill " + line + ": SKIP 网络不通（先开 VPN，别浪费注册次数）");
-                return;
-            }
-            if (sRegionBlocked) {
+            } else if (sRegionBlocked) {
                 log("  refill " + line + ": SKIP 区域受限（这批号没坏，是当前网络打不开，别白跑注册）");
-                return;
+            } else {
+                // 主动探测目标域：VPN 用「规则模式」时，规则没覆盖到的域名会直连，
+                // 体检结果可能是“部分号正常”，netDown 就不会触发，补号照样白跑并触发风控。
+                String why = unreachable(line);
+                if (why != null) {
+                    log("  refill " + line + ": SKIP 目标域不可达（" + why + "）——先确认 VPN 覆盖这个域名");
+                    SKIPPED.put(line, "域不可达");
+                } else {
+                    int need = target(line) - usable;
+                    for (int i = 0; i < need && i < 3; i++) {
+                        if (!refill(ctx, line)) break;
+                        usable++;
+                    }
+                }
             }
-            // 主动探测目标域：VPN 用「规则模式」时，规则没覆盖到的域名会直连，
-            // 体检结果可能是“部分号正常”，netDown 就不会触发，补号照样白跑并触发风控。
-            String why = unreachable(line);
-            if (why != null) {
-                log("  refill " + line + ": SKIP 目标域不可达（" + why + "）——先确认 VPN 覆盖这个域名");
-                SKIPPED.put(line, "域不可达");
-                return;
-            }
-            int need = target(line) - usable;
-            for (int i = 0; i < need && i < 3; i++) {
-                if (!refill(ctx, line)) break;
-                usable++;
-            }
+        }
+        // 状态与体检记录必须在补号之后写：之前 STATUS 先写、refill 后补，
+        // 补号成功的号不计入 usable → poolstatus 显示 0 → 选路 poolOk 判“无号可用”。
+        HealthReport.record(ctx, line, ok, usable, dead.size(), pool.size(),
+                sRegionBlocked ? "区域受限" : (netDown ? "网络不通" : ""));
+        if (sRegionBlocked && usable == 0) {
+            log("  status kept (区域受限，不清零)");
+            SKIPPED.put(line, "区域受限");
+        } else if (netDown) {
+            log("  status kept (网络不通/未开 VPN，本轮跳过，不是号坏)");
+            SKIPPED.put(line, "网络不通");
+        } else {
+            STATUS.put(line, usable + "|" + tgt + "|" + before + "|" + dead.size());
         }
     }
 
@@ -581,7 +595,7 @@ public final class PoolMaint {
                 // 否则 about 验证失败（如 captcha 抖动）时新 rt 就丢了，
                 // 下一轮体检用旧 rt 必然 invalid refresh token，把能救的号判死。
                 try {
-                    if (sCtx != null) saveTokens(sCtx, "pikpak", email, rf);
+                    if (sCtx != null) saveTokens(sCtx, "pikpak", email, rf, a.get("password"));
                 } catch (Throwable t2) { Log.w(TAG, "saveTokens " + t2); }
                 // PC profile 号的 about 必须用 PC captcha + PC 头，
                 // 否则 400 captcha_invalid，导致 refreshOK 的号被误判死。
@@ -625,7 +639,7 @@ public final class PoolMaint {
                     }
                     return r;
                 }
-                saveTokens(ctx, "pikpak", email, rf);
+                saveTokens(ctx, "pikpak", email, rf, a.get("password"));
                 r.ok = true;
                 r.note = "about=200+persisted";
                 try {
@@ -686,7 +700,7 @@ public final class PoolMaint {
                         JSONObject sj0 = pkSigninPwd(email, pwd0);
                         if (sj0 != null && sj0.optString("access_token", "").length() > 20) {
                             try {
-                                if (sCtx != null) saveTokens(sCtx, "pikpak", email, sj0);
+                                if (sCtx != null) saveTokens(sCtx, "pikpak", email, sj0, a.get("password"));
                             } catch (Throwable t3) { Log.w(TAG, "saveTokens signin2 " + t3); }
                             r.ok = true;
                             r.note = "about400 但 password signin 成功（号没死，token 已换新）";
@@ -719,7 +733,7 @@ public final class PoolMaint {
                     JSONObject sj = pkSigninPwd(email, pwd);
                     if (sj != null && sj.optString("access_token", "").length() > 20) {
                         try {
-                            if (sCtx != null) saveTokens(sCtx, "pikpak", email, sj);
+                            if (sCtx != null) saveTokens(sCtx, "pikpak", email, sj, a.get("password"));
                         } catch (Throwable t2) { Log.w(TAG, "saveTokens signin " + t2); }
                         r.ok = true;
                         r.note = "rt 失效但 password signin 成功（号没死，token 已换新）";
@@ -734,7 +748,7 @@ public final class PoolMaint {
                         // 走之前实现过的 WebView+CDP 天御验证码链路换真 ticket → signin
                         JSONObject hs = headlessSignin(ctx, email, pwd);
                         if (hs.optString("access_token", "").length() > 20) {
-                            try { if (sCtx != null) saveTokens(sCtx, "pikpak", email, hs); } catch (Throwable ignore) { }
+                            try { if (sCtx != null) saveTokens(sCtx, "pikpak", email, hs, a.get("password")); } catch (Throwable ignore) { }
                             r.ok = true;
                             r.note = "HeadlessFlow(WebView) signin 成功（captcha 4002 绕过）";
                             return r;
@@ -782,7 +796,7 @@ public final class PoolMaint {
                 JSONObject sjA = pkSigninPwd(email, pwdA);
                 if (sjA != null && sjA.optString("access_token", "").length() > 20) {
                     try {
-                        if (sCtx != null) saveTokens(sCtx, "pikpak", email, sjA);
+                        if (sCtx != null) saveTokens(sCtx, "pikpak", email, sjA, a.get("password"));
                     } catch (Throwable t4) { Log.w(TAG, "saveTokens signinA " + t4); }
                     r.ok = true;
                     r.note = "about401 但 password signin 成功（号没死，token 已换新）";
@@ -842,10 +856,10 @@ public final class PoolMaint {
     }
 
     /** 把轮换后的 token 写回池文件（原地替换那一行）。 */
-    static void saveTokens(Context ctx, String line, String email, JSONObject j) {
+    static void saveTokens(Context ctx, String line, String email, JSONObject j, String pwd) {
         // refresh_token 一次性，必须写回；老号在 files 里没有行，TokenStore 会追加
         TokenStore.save(ctx, line, email,
-                j.optString("access_token", ""), j.optString("refresh_token", ""));
+                j.optString("access_token", ""), j.optString("refresh_token", ""), pwd);
     }
 
     private static Res checkTorbox(Map<String, String> a) throws Exception {
@@ -1113,11 +1127,11 @@ public final class PoolMaint {
                 int freed = sweepSeedrTasks(c);
                 if (freed > 0) r.note += " 清理=" + freed;
                 if (lastSeedrTasks >= 0) r.note += " cloud=" + lastSeedrTasks;
-                // 实测：账号登录成功、空间也没满，但云端还有未清任务时 add_torrent 返回 413 queue_full。
-                // 这种号不能算 usable，否则 target 被“假满”占着，永远不会触发补号。
+                // 队列里还有任务（转存中/未清理）≠ 号死：号能登录、空间没满就是活的，
+                // 只标 note 不判死。以前 >0 就判死 → prune 清池 → 每轮补号 → 新号又被
+                // 试提交/下载占队列 → 第二天再判死，号池永远在“无号可用”循环里。
                 if (lastSeedrTasks > 0) {
-                    r.ok = false;
-                    r.note += " 队列满(cloud=" + lastSeedrTasks + ")";
+                    r.note += " 队列有任务(cloud=" + lastSeedrTasks + "，号活着不判死)";
                 }
                 // 实测：登录成功 ≠ 能下 —— add_torrent 会 413 容量满。用 account/settings 的
                 // space_used/space_max 判满号（>=95% 就算满，不算 usable → 触发补号）
@@ -1192,7 +1206,9 @@ public final class PoolMaint {
                 org.json.JSONObject t = arr.optJSONObject(i);
                 if (t == null) continue;
                 String st = t.optString("state", "");
-                if (!"finished".equals(st) && !"error".equals(st) && !"failed".equals(st)) continue;
+                // 以前只清 finished/error/failed —— 卡死的 running 任务永远清不掉，
+                // 队列被占满 → add_torrent 永远 queue_full_added_to_wishlist → seedr 全死。
+                // 现在所有状态都清，仅保留 30 分钟内更新过的（可能正在用）。
                 long id = t.optLong("id", 0);
                 if (id <= 0) continue;
                 // 只清 30 分钟前的，避免抢掉正在用的
@@ -1498,18 +1514,14 @@ public final class PoolMaint {
             log("  refill " + line + ": FAIL " + msg);
             if (line.equals("seedr")) ctx.getSharedPreferences("poolmaint", 0).edit()
                     .putLong("sd_next", System.currentTimeMillis() + 30 * 60 * 1000L).apply();
-            // terabox 的 code=24 "today register suc before" 是**按 IP 每天限 1 个号**，
-            // 不是失败。反复重试只会继续被拒，直接压到明天零点后再试。
+            // terabox 的 code=24 "today register suc before" 不能当“按 IP 每天限 1 个”：
+            // 报告（TeraBox邮箱注册闭环实测）同出口同天多账号注册成功；成功流程每次开全新
+            // Chromium context（空 cookie）。App 之前只清 ndus，设备 cookie 还在 → 24。
+            // 29.23：TeraboxRegistrar 注册前清空 WebView 全部 cookie；这里只 15 分钟冷却再试。
             if (line.equals("terabox") && msg.contains("\"code\":24")) {
-                java.util.Calendar c = java.util.Calendar.getInstance();
-                c.add(java.util.Calendar.DAY_OF_MONTH, 1);
-                c.set(java.util.Calendar.HOUR_OF_DAY, 1);
-                c.set(java.util.Calendar.MINUTE, 0);
-                c.set(java.util.Calendar.SECOND, 0);
                 ctx.getSharedPreferences("poolmaint", 0).edit()
-                        .putLong("tb_next", c.getTimeInMillis()).apply();
-                log("  refill terabox: 今日该 IP 已注册过，压到明天 "
-                        + String.format("%02d:00", 1) + " 再试");
+                        .putLong("tb_next", System.currentTimeMillis() + 15 * 60 * 1000L).apply();
+                log("  refill terabox: code 24（设备/浏览器今日已注册）→ 清 cookie 后 15 分钟再试");
             }
             return false;
         } catch (Throwable t) {
@@ -1816,7 +1828,7 @@ public final class PoolMaint {
         return o;
     }
 
-    private static JSONObject pkRefresh(Map<String, String> a) {
+    static JSONObject pkRefresh(Map<String, String> a) {
         String rt = a.get("refresh_token");
         if (rt == null || rt.length() < 20) {
             JSONObject o = new JSONObject();
@@ -1961,7 +1973,13 @@ public final class PoolMaint {
                         String k = it.next();
                         m.put(k, String.valueOf(o.opt(k)));
                     }
-                    if (m.get("email") != null) out.add(m);
+                    if (m.get("email") != null
+                            // cilizhai 的登录页条目只有 token/line/saved_at，没有 email；
+                            // 要求 email 会把新登录的 token 整行丢掉，退回 cred 层读旧 token。
+                            || ("cilizhai".equals(line) && m.get("token") != null
+                                && m.get("token").length() >= 5)) {
+                        out.add(m);
+                    }
                 } catch (Throwable ignore) { }
             }
             br.close();

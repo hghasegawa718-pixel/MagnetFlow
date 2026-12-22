@@ -24,11 +24,8 @@ public final class SubmitLog {
                 }
             } catch (Throwable ignore) { }
             if (f == null) f = new java.io.File("/data/data/org.magnetflow.app/files/submit.log");
-            java.io.FileOutputStream fo = new java.io.FileOutputStream(f, true);
-            fo.write(line.getBytes("UTF-8"));
-            fo.flush();
-            fo.close();
-            Log.i("SubmitLog", s);
+            Maintenance.append(f, line);
+            Log.i("SubmitLog", Maintenance.safeEvent(s));
         } catch (Throwable ignore) { }
     }
 

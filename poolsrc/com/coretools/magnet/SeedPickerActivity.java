@@ -307,20 +307,25 @@ public final class SeedPickerActivity extends Activity {
         boolean local = localBox != null && localBox.isChecked();
         if (local) { startLocal(); return; }
         try {
-            getSharedPreferences("cfg", MODE_PRIVATE).edit()
-                    .putString("pending_magnet", info.magnet()).apply();
-            // 云端只支持 terabox 按序号选文件（1-based）；没全选才传
+            // 写入同一份提交快照，避免轮询线程先读到磁力、后读到勾选。
             StringBuilder csv = new StringBuilder();
+            StringBuilder names = new StringBuilder();
             int on = 0;
             for (int i = 0; i < boxes.size(); i++) {
                 if (boxes.get(i).isChecked()) {
                     if (csv.length() > 0) csv.append(',');
                     csv.append(i + 1);
+                    TorrentFile.Entry entry = info.files.get(i);
+                    if (names.length() > 0) names.append('\n');
+                    names.append(new java.io.File(entry.path).getName()).append('\t').append(entry.size);
                     on++;
                 }
             }
-            if (on > 0 && on < boxes.size()) SeedSelect.setIndexCsv(csv.toString());
-            else SeedSelect.clear();
+            if (on == 0) { toast("至少要勾一个文件"); return; }
+            getSharedPreferences("cfg", MODE_PRIVATE).edit()
+                    .putString("pending_idx", on < boxes.size() ? csv.toString() : "")
+                    .putInt("pending_total", boxes.size()).putString("pending_names", names.toString())
+                    .putString("pending_magnet", info.magnet()).apply();
         } catch (Throwable t) { toast("保存失败"); return; }
         toast("已交给云端线路：" + info.name);
         finish();

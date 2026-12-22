@@ -30,6 +30,7 @@ public final class TeraboxPurge {
     public static int purgeByName(Context ctx, String name) {
         if (name == null || name.length() < 2) return 0;
         List<Map<String, String>> accs = accounts(ctx);
+        int totalAcc = 0;
         for (Map<String, String> a : accs) {
             String ndus = a.get("ndus");
             if (ndus == null || ndus.length() < 10) continue;
@@ -46,7 +47,12 @@ public final class TeraboxPurge {
                     String sn = f.optString("server_filename", "");
                     if (p.length() == 0) continue;
                     // 名字包含即算命中（种子里的文件名通常带片名）
-                    if (sn.contains(name) || name.contains(stripExt(sn))) hit.add(p);
+                    boolean hit0 = sn.contains(name) || name.contains(stripExt(sn));
+                    if (!hit0) {
+                        String n1 = CloudPurge.alnum(sn), n2 = CloudPurge.alnum(name);
+                        hit0 = n1.length() > 0 && n2.length() > 0 && (n1.contains(n2) || n2.contains(n1));
+                    }
+                    if (hit0) hit.add(p);
                 }
                 if (hit.isEmpty()) continue;
                 int n = CloudCleanup.deletePaths(ndus, a.get("browser_id"), a.get("jsToken"), hit);
@@ -56,12 +62,13 @@ public final class TeraboxPurge {
                         "https://www.terabox.com/api/recycle/clear?async=1", ndus);
                 Log.i(TAG, "terabox 清空回收站 ok="
                         + (clr != null && clr.contains("\"errno\":0")));
-                return n;
+                // 29.46：原来 return n → 只清第一个命中账号；试提交换号会在多个号留条目。
+                totalAcc += n;
             } catch (Throwable t) {
                 Log.w(TAG, "terabox purge " + t);
             }
         }
-        return 0;
+        return totalAcc;
     }
 
     private static String stripExt(String n) {

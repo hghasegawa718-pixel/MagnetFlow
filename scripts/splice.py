@@ -1,97 +1,169 @@
-import struct, zlib, zipfile, os, sys
+#!/usr/bin/env python3
+"""Internal packaging stages for deploy.sh. No implicit external business DEX inputs."""
+import argparse
+import os
+from pathlib import Path
+import re
+from struct import unpack_from
+from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
 
-SRC = '/root/build/app-merged.apk'
-OUT = '/root/build/app-final.apk'
-NEW_DEX = '/root/build/classes_new.dex'
-EXTRA_DEX = '/root/build/dexout/classes.dex'
+ROOT = Path(__file__).resolve().parents[1]
+OLD = 'Lcom/coretools/magnet/'
+NEW = 'Lorg/magnetflow/app/'
+DEXES = ('classes.dex', 'classes2.dex', 'classes3.dex')
 
-z = zipfile.ZipFile(SRC)
-entries = []
-for i in z.infolist():
-    if i.filename.startswith('META-INF/') and i.filename.upper().endswith(('.SF', '.RSA', '.DSA', '.MF')):
-        continue
-    data = z.read(i.filename)
-    if i.filename == 'classes.dex':
-        data = open(NEW_DEX, 'rb').read()
-    if i.filename == 'classes2.dex':
-        # classes2.dex 整体就是 libtorrent4j，换成 2.0.6 版本（配合 2.0.6 的 so）
-        data = open('/tmp/out39/classes.dex', 'rb').read()
-    if i.filename == 'lib/arm64-v8a/libtorrent4j.so':
-        # libtorrent 2.1.0 在部分设备 native abort，换 2.0.6 的 so
-        try:
-            import zipfile as _z2
-            data = open('/tmp/lt122/libtorrent4j-official39.so','rb').read()
-        except Exception as e:
-            print('so replace failed', e)
-    if i.filename == 'lib/arm64-v8a/libc++_shared.so' or (i.filename.startswith('lib/') and i.filename.endswith('libc++_shared.so')):
-        data = open('/tmp/libcxx_shared.so','rb').read()
-    if i.filename == 'classes3.dex':
-        # poolsrc 编译出的 Java 类一直放这里，之前漏了替换，导致 Java 侧改动全部没进包
-        data = open(EXTRA_DEX, 'rb').read()
-    if i.filename == 'AndroidManifest.xml':
-        import zipfile as _z
-        data = _z.ZipFile('/root/build/linked3.apk').read('AndroidManifest.xml')
-    entries.append([i.filename, i.compress_type, data])
 
-# 若原包没有 libc++_shared.so，补一条
-if not any(n.endswith('libc++_shared.so') for n, _, _ in entries):
-    try:
-        entries.append(['lib/arm64-v8a/libc++_shared.so', 0, open('/tmp/libcxx_shared.so','rb').read()])
-        print('appended libc++_shared.so')
-    except Exception as e:
-        print('libcxx append failed', e)
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
 
-# 插入 classes3.dex 到 classes2.dex 之后
-pass
 
-buf = bytearray()
-central = []
+def class_defs(data):
+    """Read actual class definitions, not references or string constants."""
+    require(data[:4] == b'dex\n' and len(data) >= 112, 'Invalid DEX header')
+    def uint(offset):
+        return unpack_from('<I', data, offset)[0]
+    strings, types = uint(60), uint(68)
+    count, classes = uint(96), uint(100)
+    require(0 < count <= 65536, 'Invalid DEX class count')
+    result = set()
+    for index in range(count):
+        type_id = uint(classes + 32 * index)
+        string_id = uint(types + 4 * type_id)
+        start = uint(strings + 4 * string_id)
+        while data[start] & 0x80:
+            start += 1
+        start += 1
+        result.add(data[start:data.index(b'\0', start)].decode('utf-8', 'surrogateescape'))
+    require(len(result) == count, 'Duplicate class definition')
+    return result
 
-def align_for(name):
-    if name.startswith('lib/') or name == 'resources.arsc':
-        return 4096
-    return 4
 
-for name, method, data in entries:
-    nb = name.encode('utf-8')
-    crc = zlib.crc32(data) & 0xffffffff
-    if method == 8:
-        co = zlib.compressobj(9, zlib.DEFLATED, -15)
-        comp = co.compress(data) + co.flush()
-        cmethod = 8
+def verify_business(out):
+    business = class_defs((out / 'dex/classes.dex').read_bytes())
+    sources = ROOT / 'poolsrc/com/coretools/magnet'
+    required = {OLD + src.relative_to(sources).with_suffix('').as_posix() + ';'
+                for pattern in ('*.java', 'line/*.java') for src in sources.glob(pattern)}
+    require(required, 'Missing checkout sources')
+    missing = sorted(required - business)
+    require(not missing, f'Checkout classes absent from D8 output: {missing}')
+    print(f'Checked business DEX: {len(required)} source classes, {len(business)} definitions')
+    return business
+
+
+def expected(out):
+    primary = class_defs((out / 'primary.dex').read_bytes())
+    business = verify_business(out)
+    for name in ('engine/MagnetRouter', 'ui/MainActivity', 'ui/DownloadService'):
+        require(OLD + name + ';' in primary, f'Missing primary class: {name}')
+    require(not primary.intersection(business), 'Business and primary DEX contain duplicate classes')
+    return primary, business
+
+
+def stage(out, build):
+    expected(out)
+    # Only libtorrent is prebuilt. Its DEX must not define any app classes.
+    native = Path(os.environ.get('MF_NATIVE', '/tmp'))
+    lib = native / 'solib2/lib'
+    inputs = {'classes.dex': out / 'primary.dex',
+              'classes2.dex': native / 'out39/classes.dex',
+              'classes3.dex': out / 'dex/classes.dex'}
+    external = class_defs(inputs['classes2.dex'].read_bytes())
+    require(not any(c.startswith((OLD, NEW)) for c in external), 'External DEX contains app code')
+    for file in lib.rglob('*.so'):
+        inputs['lib/' + file.relative_to(lib).as_posix()] = file
+    # Keep the native runtime paired with the chosen libtorrent DEX.
+    inputs['lib/arm64-v8a/libtorrent4j.so'] = native / 'lt122/libtorrent4j-official39.so'
+    inputs['lib/arm64-v8a/libc++_shared.so'] = native / 'libcxx_shared.so'
+    require('lib/arm64-v8a/libxl_thunder_sdk.so' in inputs, 'Missing arm64 SDK library')
+    for file in (ROOT / 'assets/wk').rglob('*.png'):
+        inputs[file.relative_to(ROOT).as_posix()] = file
+    require(any(name.startswith('assets/wk/') for name in inputs), 'Missing checkout assets')
+    for file in inputs.values():
+        require(file.is_file() and file.stat().st_size > 0, f'Missing input: {file}')
+    with ZipFile(build / 'linked3.apk') as linked:
+        manifest = linked.read('AndroidManifest.xml')
+    # APKEditor rebuilds this intermediate, zipalign runs on the final unsigned APK.
+    with ZipFile(build / 'app-merged.apk') as src, ZipFile(out / 'staged.apk', 'x') as dst:
+        names = src.namelist()
+        require(len(names) == len(set(names)), 'Shell has duplicate ZIP entries')
+        require('resources.arsc' in names, 'Shell resources missing')
+        for entry in src.infolist():
+            name = entry.filename
+            if entry.is_dir() or name in inputs or name == 'AndroidManifest.xml':
+                continue
+            if name.startswith('META-INF/') and name.upper().endswith(('.SF', '.RSA', '.DSA', '.EC', '.MF')):
+                continue
+            if name.startswith('assets/wk/') or name == 'lib/arm64-v8a/libvue-native.so':
+                continue
+            require(not name.endswith('.dex'), f'Unexpected shell DEX: {name}')
+            dst.writestr(name, src.read(entry), compress_type=entry.compress_type)
+        dst.writestr('AndroidManifest.xml', manifest)
+        for name, file in sorted(inputs.items()):
+            dst.write(file, name, compress_type=ZIP_STORED if name.endswith('.so') else ZIP_DEFLATED)
+    with ZipFile(out / 'staged.apk') as apk:
+        for name in DEXES:
+            require(apk.read(name) == inputs[name].read_bytes(), f'Staging mismatch: {name}')
+
+
+def patches(out):
+    decoded = out / 'decoded'
+    app = decoded / 'smali/classes/org/magnetflow/app'
+    required = {
+        'ui/MainActivity.smali': ('->onResumeRefresh(', '->install(', ' onNewIntent(', 'XunleiEngine;'),
+        'ui/MainActivity$5.smali': ('after-probeAll-cancel-check', '->onRouteThread('),
+        'ui/DownloadService$1.smali': ('RetryWatch;->start(', 'RetryPlan;->setCurrent('),
+        'engine/MagnetRouter.smali': ('probeAll-cancel-check', '"xunlei"', 'const-wide/16 v4, 0x8'),
+        'engine/SocketDownloader.smali': ('cmp-long v0, v5, v16',),
+    }
+    for name, markers in required.items():
+        text = (app / name).read_text()
+        for marker in markers:
+            require(marker in text, f'Missing release patch: {name} / {marker}')
+    socket = (app / 'engine/SocketDownloader.smali').read_text()
+    require('cmp-long v0, v16, v0\n\n    if-lez v0, :cond_6\n\n    cmp-long v0, v5, v16' not in socket,
+            'SocketDownloader short-circuit still present')
+    manifest = (decoded / 'AndroidManifest.xml').read_text()
+    require('android:launchMode="singleTask"' in manifest, 'MainActivity launch mode missing')
+    require('com.coretools.magnet.' not in manifest, 'Unmigrated component in manifest')
+    require(any('Lorg/magnetflow/app/LiveTask;->g_' in f.read_text()
+                for f in (decoded / 'smali').rglob('*.smali') if not f.name.startswith('LiveTask')),
+            'LiveTask accessor patch did not produce any call sites')
+
+
+def verify(out, path):
+    primary, business = expected(out)
+    with ZipFile(path) as apk:
+        names = [name for name in apk.namelist() if name.endswith('.dex')]
+        require(sorted(names) == sorted(DEXES), f'Unexpected final DEX layout: {names}')
+        with ZipFile(out / 'staged.apk') as staged:
+            third_party = class_defs(staged.read('classes2.dex'))
+        for name, before in zip(DEXES, (primary, third_party, business)):
+            after = class_defs(apk.read(name))
+            wanted = {c.replace(OLD, NEW, 1) if c.startswith(OLD) else c for c in before}
+            delta = sorted(wanted.symmetric_difference(after))
+            require(not delta, f'{name} class definitions changed: {delta[:5]}')
+            print(f'Checked {name}: {len(after)} class definitions')
+        for file in (ROOT / 'assets/wk').rglob('*.png'):
+            require(apk.read(file.relative_to(ROOT).as_posix()) == file.read_bytes(), f'Asset mismatch: {file.name}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='cmd', required=True)
+    for name in ('business', 'stage', 'patches', 'verify'):
+        command = commands.add_parser(name)
+        command.add_argument('out', type=Path)
+        if name == 'stage':
+            command.add_argument('build', type=Path)
+        elif name == 'verify':
+            command.add_argument('apk', type=Path)
+    args = parser.parse_args()
+    if args.cmd == 'business':
+        verify_business(args.out)
+    elif args.cmd == 'stage':
+        stage(args.out, args.build)
+    elif args.cmd == 'patches':
+        patches(args.out)
     else:
-        comp = data
-        cmethod = 0
-    off = len(buf)
-    A = align_for(name) if cmethod == 0 else 4
-    base = off + 30 + len(nb)
-    pad = (-base) % A
-    if cmethod == 0:
-        if pad < 4:
-            pad += A
-        ex = struct.pack('<HH', 0xD935, pad - 4) + b'\x00' * (pad - 4)
-    else:
-        ex = b''
-    flags = 0x800
-    buf += struct.pack('<IHHHHHIIIHH', 0x04034b50, 20, flags, cmethod, 0, 0x21,
-                       crc, len(comp), len(data), len(nb), len(ex))
-    buf += nb + ex
-    buf += comp
-    central.append((nb, cmethod, crc, len(comp), len(data), off, ex))
-
-cd_start = len(buf)
-for nb, cmethod, crc, csize, usize, off, ex in central:
-    buf += struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 20, 20, 0x800, cmethod, 0, 0x21,
-                       crc, csize, usize, len(nb), len(ex), 0, 0, 0, 0, off)
-    buf += nb + ex
-cd_size = len(buf) - cd_start
-buf += struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(central), len(central),
-                   cd_size, cd_start, 0)
-open(OUT, 'wb').write(buf)
-print('wrote', OUT, len(buf), 'entries', len(central))
-# 校验对齐
-for nb, cmethod, crc, csize, usize, off, ex in central:
-    if cmethod == 0 and (nb.startswith(b'lib/') or nb == b'resources.arsc'):
-        doff = off + 30 + len(nb) + len(ex)
-        assert doff % (4096 if nb.startswith(b'lib/') else 4096) == 0, (nb, doff)
-print('alignment ok')
+        verify(args.out, args.apk)

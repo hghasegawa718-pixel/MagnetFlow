@@ -17,7 +17,7 @@ import java.util.HashSet;
  */
 public final class TrackerBoost {
 
-    private static final HashSet<String> DONE = new HashSet<String>();
+    private static final java.util.WeakHashMap<Object, HashSet<String>> DONE = new java.util.WeakHashMap<>();
 
     /** 新任务开始前清掉去重缓存，否则同一磁力重下时 tracker 不会再注入（没 peer）。 */
     public static void reset() {
@@ -30,8 +30,9 @@ public final class TrackerBoost {
         final String infohash = hashOf(magnet);
         if (infohash == null) return;
         synchronized (DONE) {
-            if (DONE.contains(infohash)) return;
-            DONE.add(infohash);
+            HashSet<String> hashes = DONE.get(btSession);
+            if (hashes == null) { hashes = new HashSet<>(); DONE.put(btSession, hashes); }
+            if (!hashes.add(infohash)) return;
         }
         Thread t = new Thread(new Runnable() {
             @Override public void run() {

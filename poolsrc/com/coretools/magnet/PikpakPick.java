@@ -458,7 +458,7 @@ public final class PikpakPick {
                         if (pwd != null && pwd.length() >= 6) {
                             JSONObject sj = PoolMaint.pkSigninPwd(email, pwd);
                             if (sj != null && sj.optString("access_token", "").length() > 20) {
-                                PoolMaint.saveTokens(ctx, "pikpak", email, sj);
+                                PoolMaint.saveTokens(ctx, "pikpak", email, sj, pwd);
                                 Log.i(TAG, "refresh 失效 → password signin 成功，已换新 token: " + email);
                                 return sj.optString("access_token");
                             }
@@ -581,7 +581,11 @@ public final class PikpakPick {
                 if (t != null && t.body != null && t.body.contains("captcha_invalid"))
                     throw new RuntimeException("pikpak 查询任务时也被风控（captcha_invalid），已停止等待");
             }
-            Thread.sleep(3000);
+            // 29.37：取消响应慢（读超时 20s + 一次 sleep 3s 才回到循环头的 cancelled 检查）→ 拆成小步
+            for (int zz = 0; zz < 10; zz++) {
+                if (cancelled()) throw new RuntimeException("已取消（等待云端解析中）");
+                Thread.sleep(300);
+            }
             l.onStage("云端解析中…");
         }
         if (rootId == null) return out;
@@ -839,16 +843,20 @@ public final class PikpakPick {
                             String nm = f.optString("name", "");
                             String id = f.optString("id", "");
                             boolean isDir = "drive#folder".equals(f.optString("kind", ""));
+                            if (id.length() == 0) continue;
+                            // 29.44：实测 4 个号里 batchTrash 报 ok=true 但条目仍在 —— 因为之前对文件
+                            // 传的是 parent_id（多数就是 My Pack 系统目录，删不动）。改成：文件/文件夹
+                            // 命中就用自身的 id（跟手动清残留时用的 id 一样，手动这样能清掉）。
+                            boolean nameHit = nm.length() > 0
+                                    && (nm.contains(name) || name.contains(stripExtOf(nm))
+                                        || normAlnum(nm).contains(normAlnum(name))
+                                        || normAlnum(name).contains(normAlnum(nm)));
                             if (isDir) {
-                                if (id.length() > 0) dirs.add(id);
+                                if (nameHit) ids.put(id);
+                                dirs.add(id);
                                 continue;
                             }
-                            if (nm.length() == 0 || id.length() == 0) continue;
-                            if (!nm.contains(name) && !name.contains(stripExtOf(nm))) continue;
-                            // 实测：batchDelete 对**文件**返回 200 + task_id 但文件还在
-                            // （回收站也是空的）。删它的父文件夹才会真正删掉。
-                            String pid = f.optString("parent_id", "");
-                            ids.put(pid.length() > 0 ? pid : id);
+                            if (nameHit) ids.put(id);
                         }
                     }
                     depth++;
@@ -856,8 +864,11 @@ public final class PikpakPick {
                 if (ids.length() == 0) continue;
                 JSONObject body = new JSONObject();
                 body.put("ids", ids);
-                String dcap = PkSign.tokenFor("POST:/drive/v1/files:batchDelete", tok, uid);
-                Resp d = http("POST", API + "/drive/v1/files:batchDelete",
+                // 29.43：batchDelete 真机实报 ok=true 但文件仍在（第 29 轮 Sherlock 3 个号复查仍有）。
+                // 改成 batchTrash（移回收站）——之前手动清残留就是用 batchTrash 才真正从
+                // trashed=false 列表消失。
+                String dcap = PkSign.tokenFor("POST:/drive/v1/files:batchTrash", tok, uid);
+                Resp d = http("POST", API + "/drive/v1/files:batchTrash",
                         tok, PkSign.deviceId(), dcap, body.toString());
                 boolean ok = d != null && !d.body.contains("\"error_code\"");
                 Log.i(TAG, "purgeByName " + ids.length() + " ok=" + ok
@@ -868,6 +879,20 @@ public final class PikpakPick {
             Log.w(TAG, "purgeByName " + t);
         }
         return removed;
+    }
+
+    private static String normAlnum(String s) {
+        if (s == null) return "";
+        // 29.48：PikPak 重名会自动加 "(1)"（实测 Safety.Last...H264(1).AAC-RARBG.mp4），
+        // 与 dn / 选名对不上 → 归一化前先去掉 "(数字)"。
+        s = s.replaceAll("\\(\\d+\\)", "");
+        StringBuilder b = new StringBuilder();
+        String t = s.toLowerCase(java.util.Locale.ROOT);
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) b.append(ch);
+        }
+        return b.toString();
     }
 
     private static String stripExtOf(String n) {
@@ -1018,6 +1043,39 @@ public final class PikpakPick {
                 }
             }
         }, "pk-dl").start();
+    }
+
+    /** 直链过期/失效后按 file_id 重新拿直链：下载断连/403 时调用，别死磕旧 url（会无限重下）。 */
+    public static String refreshUrl(final android.content.Context ctx, final String fileId) {
+        try {
+            if (fileId == null || fileId.length() == 0) return null;
+            String[][] sess = sessions(ctx);
+            if (sess == null || sess.length == 0) return null;
+            for (String[] s : sess) {
+                String tok = s.length > 0 ? s[0] : null;
+                if (tok == null || tok.length() < 20) continue;
+                String uid = PkSign.userIdOf(tok);
+                String cap = PkSign.tokenFor("GET:/drive/v1/files", tok, uid);
+                Resp r = http("GET", API + "/drive/v1/files/"
+                        + java.net.URLEncoder.encode(fileId, "UTF-8")
+                        + "?usage=FETCH&_magic=2021&client_id=" + CID, tok,
+                        s.length > 1 ? s[1] : PkSign.deviceId(), cap, null);
+                if (r == null || r.code != 200 || r.body == null) continue;
+                org.json.JSONObject fo = new org.json.JSONObject(r.body);
+                org.json.JSONArray medias = fo.optJSONArray("medias");
+                if (medias != null && medias.length() > 0) {
+                    org.json.JSONObject m0 = medias.optJSONObject(0);
+                    org.json.JSONObject link = m0 == null ? null : m0.optJSONObject("link");
+                    if (link != null) {
+                        String u = link.optString("url", "");
+                        if (u.length() > 0) return u;
+                    }
+                }
+                String wcl = fo.optString("web_content_link", "");
+                if (wcl.length() > 0) return wcl;
+            }
+        } catch (Throwable t) { Log.w(TAG, "refreshUrl " + t); }
+        return null;
     }
 
     private static void fetch(final android.content.Context ctx, final Item it, final File out, Dl l) throws Exception {

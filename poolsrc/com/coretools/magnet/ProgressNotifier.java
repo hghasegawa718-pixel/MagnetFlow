@@ -18,8 +18,9 @@ public final class ProgressNotifier {
 
     public static void update(Context ctx, String name, long done, long total) {
         long now = System.currentTimeMillis();
-        if (now - last < 2000) return;
-        last = now;
+        LiveTask.Run owner = LiveTask.cur();
+        if (now - (owner == null ? last : owner.lastNotification) < 2000) return;
+        if (owner == null) last = now; else owner.lastNotification = now;
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
@@ -45,14 +46,15 @@ public final class ProgressNotifier {
                     .setOngoing(true)
                     .setOnlyAlertOnce(true);
             if (total > 0) b.setProgress(100, pct, false);
-            nm.notify(NID, b.build());
+            nm.notify(owner == null ? null : owner.key, NID, b.build());
         } catch (Throwable t) { Log.w(TAG, "update " + t); }
     }
 
     public static void stop(Context ctx) {
         try {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(NID);
+            LiveTask.Run owner = LiveTask.cur();
+            if (nm != null) nm.cancel(owner == null ? null : owner.key, NID);
         } catch (Throwable ignore) { }
     }
 

@@ -35,7 +35,7 @@ public final class Backup {
     private Backup() { }
 
     /** 导出到公共 Download/CoreTools，返回可读结果。 */
-    public static String export(Context ctx) {
+    public static synchronized String export(Context ctx) {
         try {
             JSONObject root = new JSONObject();
             root.put("ts", System.currentTimeMillis());
@@ -77,21 +77,7 @@ public final class Backup {
             }
             root.put("tasks", tasks);
 
-            // 先删旧的备份，只留最新一份，避免 Download 目录堆积
-            try {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    ctx.getContentResolver().delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                            MediaStore.Downloads.DISPLAY_NAME + " LIKE ?", new String[]{PREFIX + "%"});
-                } else {
-                    File pubDir = new File(Environment.getExternalStoragePublicDirectory(
-                            Environment.DIRECTORY_DOWNLOADS), PubMove.SUB);
-                    File[] old = pubDir.listFiles();
-                    if (old != null) for (File f : old) {
-                        if (f.getName().startsWith(PREFIX)) f.delete();
-                    }
-                }
-            } catch (Throwable ignore) { }
-
+            // 旧备份由用户管理。仅在写入失败时清理本轮创建的临时项。
             // 文件名直接把风险写出来：这个 json 里是明文 access/refresh token
             String name = PREFIX + System.currentTimeMillis() + "-TOKENS-DO-NOT-SHARE.json";
             try { root.put("_warning", "含明文 access_token / refresh_token，只用于本机恢复，别分享或上传"); }
@@ -106,27 +92,31 @@ public final class Backup {
                 v.put(MediaStore.Downloads.IS_PENDING, 1);
                 Uri uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 if (uri == null) return "导出失败：无法创建文件";
-                OutputStream out = r.openOutputStream(uri);
-                out.write(data);
-                out.flush();
-                out.close();
-                v.clear();
-                v.put(MediaStore.Downloads.IS_PENDING, 0);
-                r.update(uri, v, null, null);
+                boolean published = false;
+                try {
+                    try (OutputStream out = r.openOutputStream(uri)) {
+                        if (out == null) throw new java.io.IOException("open");
+                        out.write(data);
+                        out.flush();
+                    }
+                    v.clear();
+                    v.put(MediaStore.Downloads.IS_PENDING, 0);
+                    if (r.update(uri, v, null, null) != 1) throw new java.io.IOException("publish");
+                    published = true;
+                } finally {
+                    if (!published) try { r.delete(uri, null, null); } catch (Exception ignored) { }
+                }
             } else {
                 File pub = new File(Environment.getExternalStoragePublicDirectory(
                         Environment.DIRECTORY_DOWNLOADS), PubMove.SUB);
                 if (!pub.exists()) pub.mkdirs();
-                java.io.FileOutputStream fo = new java.io.FileOutputStream(new File(pub, name));
-                fo.write(data);
-                fo.flush();
-                fo.close();
+                Maintenance.writeNew(pub, name, data);
             }
             return "已导出 " + total + " 个账号\nDownload/" + PubMove.SUB + "/" + name
-                    + "\n注意：文件里含令牌，别乱传";
+                    + "\n含敏感信息。旧备份已保留，请妥善保管并按需清理。";
         } catch (Throwable t) {
-            Log.w(TAG, "export " + t);
-            return "导出失败：" + t;
+            Log.w(TAG, "export " + t.getClass().getSimpleName());
+            return "导出失败，旧备份已保留：" + t.getClass().getSimpleName();
         }
     }
 
@@ -140,8 +130,9 @@ public final class Backup {
                 Cursor c = r.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         new String[]{MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME,
                                 MediaStore.Downloads.DATE_ADDED},
-                        MediaStore.Downloads.DISPLAY_NAME + " LIKE ?",
-                        new String[]{PREFIX + "%"}, MediaStore.Downloads.DATE_ADDED + " DESC");
+                        MediaStore.Downloads.DISPLAY_NAME + " LIKE ? AND relative_path=? AND is_pending=0",
+                        new String[]{PREFIX + "%.json", Environment.DIRECTORY_DOWNLOADS + "/" + PubMove.SUB + "/"},
+                        MediaStore.Downloads.DATE_ADDED + " DESC, _id DESC");
                 if (c != null) {
                     if (c.moveToFirst()) {
                         long id = c.getLong(0);

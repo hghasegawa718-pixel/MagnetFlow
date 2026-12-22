@@ -58,6 +58,10 @@
     # 新任务先清掉上一轮残留的取消/暂停标志（否则取消一次后就再也下不动）
     invoke-static {}, Lcom/coretools/magnet/LiveTask;->resetForNewTask()V
 
+    iget-object v0, p0, Lcom/coretools/magnet/ui/DownloadService$1;->this$0:Lcom/coretools/magnet/ui/DownloadService;
+    iget-object v1, p0, Lcom/coretools/magnet/ui/DownloadService$1;->val$magnet:Ljava/lang/String;
+    iget-object v2, p0, Lcom/coretools/magnet/ui/DownloadService$1;->val$name:Ljava/lang/String;
+    invoke-static {v0, v1, v2}, Lcom/coretools/magnet/RetryWatch;->start(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V
 
     # 记住本线程属于哪一代
     invoke-static {}, Lcom/coretools/magnet/RetryPlan;->attemptId()I
@@ -97,7 +101,7 @@
 
     move-result v7
 
-    if-eqz v7, :no_switch
+    if-nez v7, :no_pending
 
     invoke-static {v8, v9}, Lcom/coretools/magnet/RetryPlan;->failedSince(J)Z
 
@@ -120,7 +124,7 @@
 
     move-result v7
 
-    if-nez v7, :switch_ok
+    if-eqz v7, :switch_ok
 
     # 服务自己走到头了：直接发终态（不能等看门狗，它可能还在 sleep）
     iget-object v6, p0, Lcom/coretools/magnet/ui/DownloadService$1;->this$0:Lcom/coretools/magnet/ui/DownloadService;
@@ -148,6 +152,12 @@
     # 注意：这里不能再重取基线——第二次换线失败会被抹成"无失败"，
     # 导致 stopForeground(true) 把"下载失败"通知也清掉（红队审计指出）
     :no_switch
+    invoke-static {}, Lcom/coretools/magnet/LiveTask;->cancelled()Z
+    move-result v7
+    if-nez v7, :no_pending
+    invoke-static {}, Lcom/coretools/magnet/RetryPlan;->attemptId()I
+    move-result v7
+    if-ne v10, v7, :no_pending
     # 这一轮结束后，如果 onStartCommand 排了新的线路（running 期间被挡下的换线），接着跑
     iget-object v6, p0, Lcom/coretools/magnet/ui/DownloadService$1;->val$magnet:Ljava/lang/String;
 
@@ -178,7 +188,7 @@
 
     move-result v11
 
-    if-ne v10, v11, :skip_rollback
+    if-eq v10, v11, :finish_current
 
     const-string v11, "stale thread, skip rollback"
 
@@ -186,7 +196,7 @@
 
     return-void
 
-    :skip_rollback
+    :finish_current
     .line 114
     iget-object v2, p0, Lcom/coretools/magnet/ui/DownloadService$1;->this$0:Lcom/coretools/magnet/ui/DownloadService;
 

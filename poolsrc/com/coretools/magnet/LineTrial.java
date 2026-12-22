@@ -60,14 +60,22 @@ final class LineTrial {
         long bps;            // 直链实测吞吐（0=没测到）
     }
 
-    /** 试提交成功后保留的凭据/任务 id，供"等离线→直链→2MB 实测"用。 */
-    static final java.util.Map<String, Long> sLastBps = new java.util.concurrent.ConcurrentHashMap<String, Long>();
-    static final java.util.Set<String> sSpeedRunning = java.util.Collections.newSetFromMap(
-            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    /** 只隔离测速数据。子线程继承创建时的表，超时后的写入也留在旧表。 */
+    private static final RouteRound.ScopedMap<Long> rates = new RouteRound.ScopedMap<>();
+    private static final RouteRound.Running runningSpeeds = new RouteRound.Running();
+    private static final RouteRound.ScopedMap<Long> measuredAt = new RouteRound.ScopedMap<>();
+    static final java.util.Map<String, Long> sLastBps = rates;
+    static final java.util.Set<String> sSpeedRunning = runningSpeeds;
+    static final java.util.Map<String, Long> sLastBpsAt = measuredAt;
+
+    static void beginSpeeds() {
+        rates.begin(); measuredAt.begin(); runningSpeeds.begin();
+    }
+    static void endSpeeds() {
+        rates.end(); measuredAt.end(); runningSpeeds.end();
+    }
 
     public static boolean speedRunning() { return !sSpeedRunning.isEmpty(); }
-
-    static final java.util.Map<String, Long> sLastBpsAt = new java.util.concurrent.ConcurrentHashMap<String, Long>();
 
     public static long lastSpeed(String line) {
         Long v = sLastBps.get(line);
@@ -400,6 +408,14 @@ final class LineTrial {
                 return r;
             }
             if (noSpace) {
+                // queue_full_added_to_wishlist 已经把任务塞进 wishlist（wt.id）——不删会越积越多，
+                // 队列永久满（实测 4 个号各挂 1 个 running 任务，sweep 只清终态清不掉）。
+                try {
+                    JSONObject wt0 = j.optJSONObject("wt");
+                    long wid = wt0 == null ? 0 : wt0.optLong("id", 0);
+                    if (wid > 0) postForm("https://www.seedr.cc/oauth_test/resource.php?access_token="
+                            + enc(tok) + "&func=delete_torrent", "torrent_id=" + wid, null);
+                } catch (Throwable ignore) { }
                 boolean spaceFull = rp.toLowerCase().contains("not_enough_space")
                         || rp.toLowerCase().contains("no_space");
                 // 号里旧任务占着空间（不是这个种子太大）：先清 seedr 云端旧任务/文件，再重试一次
@@ -716,11 +732,12 @@ final class LineTrial {
         java.util.List<java.util.Map<String, String>> accs = readAccounts(ctx, "pikpak_accounts.jsonl");
         if (accs.isEmpty()) return null;
         // 逐个号试：第 1 个号日限额用完/冷却时直接判整条线“无号可用”是误报
-        //（池里还有 3 个可用号）。现在限流/失效的号冷却掉，换下一个继续试，最多 4 个。
+        //（池里还有 3 个可用号）。现在限流/失效的号冷却掉，换下一个继续试。
+        // 29.19：去掉“最多 4 个号”的上限——号池 15 个/usable 8，前 4 个正好全被限额/失效时
+        // 会误报“无号可用”（截图 17:14 就是这样）。全部试完才落“无号可用”结论。
         Result last = null;
         int tried = 0;
         for (java.util.Map<String, String> a : accs) {
-            if (tried >= 4) break;
             String t = a.get("access_token");
             if (t == null || t.length() < 10) continue;
             if (denied(ctx, "pikpak", a.get("email"))) continue;
@@ -738,6 +755,23 @@ final class LineTrial {
             }
             if ("temp".equals(r.kind) || "auth".equals(r.kind)
                     || ("full".equals(r.kind) && r.reason != null && r.reason.contains("space"))) {
+                if ("auth".equals(r.kind)) {
+                    // access_token 失效 ≠ 号死：先 refresh 换新 token 重试一次。
+                    // rt 一次性，refresh 成功必须立即写回池（PoolMaint.saveTokens），
+                    // 否则选路每次都“账号失效”，而体检下一轮才换新，用户看到的就是无号可用。
+                    try {
+                        JSONObject rf = PoolMaint.pkRefresh(a);
+                        if (rf != null && rf.optString("access_token", "").length() > 20) {
+                            PoolMaint.saveTokens(ctx, "pikpak", String.valueOf(a.get("email")), rf,
+                                    a.get("password"));
+                            Result r2 = pikpakOne(ctx, rf.optString("access_token"), magnet);
+                            if (r2 != null && r2.ok) {
+                                sPikpakBestEmail = a.get("email") == null ? "" : a.get("email");
+                                return r2;
+                            }
+                        }
+                    } catch (Throwable ignore) { }
+                }
                 // 每日离线额度用完 → 记 quotaOut：体检会把它当不可用（界面与选路一致）
                 if (r.reason != null && r.reason.contains("task_daily_create_limit")) {
                     try { PikpakPick.markQuotaOut(ctx, String.valueOf(a.get("email"))); } catch (Throwable ignore) { }
@@ -815,6 +849,7 @@ final class LineTrial {
                 String taskId = tj == null ? "" : tj.optString("id", "");
                 if (taskId.length() == 0) taskId = j.optString("id", "");
                 boolean complete = false;
+                // 用户要求：pikpak 试提交等 COMPLETE 固定 30s（不放宽，冷种转存等不到就换线）。
                 long ddl = System.currentTimeMillis() + 30000L;
                 while (System.currentTimeMillis() < ddl && !complete) {
                     Thread.sleep(3000);
@@ -1266,6 +1301,13 @@ final class LineTrial {
                                     String.class, long.class);
                             mp.setAccessible(true);
                             mp.invoke(null, tok, fid);
+                            // 29.30：文件已删，测速记下的 probeUrl 不能再给下载复用
+                            try {
+                                java.lang.reflect.Method cp = c2.getDeclaredMethod("clearProbe",
+                                        String.class);
+                                cp.setAccessible(true);
+                                cp.invoke(null, btih);
+                            } catch (Throwable ignore) { }
                         } catch (Throwable ignore) { }
                     }
                 }
@@ -1311,7 +1353,8 @@ final class LineTrial {
         com.xunlei.downloadlib.parameter.XLTaskInfo info =
                 new com.xunlei.downloadlib.parameter.XLTaskInfo();
         boolean alive = false; int st = 0; int err = 0;
-        for (int i = 0; i < 12; i++) {
+        // 14s → 30s（用户要求）：冷种 14s 内常常只有元数据、还没出内容字节，窗口太短会误杀。
+        for (int i = 0; i < 25; i++) {
             int q = loader.getTaskInfo(tid, 0, info);
             st = info.mTaskStatus; err = info.mErrorCode;
             if (err != 0) break;
@@ -1351,8 +1394,8 @@ final class LineTrial {
         } else {
             r.kind = "temp";
             r.reason = (info.mDownloadSize > 0
-                    ? "迅雷 14s 只拿到元数据、0 内容字节（无速度）"
-                    : "xunlei 14s 未见元数据");
+                    ? "迅雷 30s 只拿到元数据、0 内容字节（无速度）"
+                    : "xunlei 30s 未见元数据");
         }
         return r;
     }
@@ -1574,9 +1617,79 @@ final class LineTrial {
     }
 
     /** 试提交成功后异步：等任务完成 → 直链 → 2MB 测 bps → RouteStats → 删任务释放配额。 */
+    /** 29.29：选路后如果没选 pikpak，把试提交创建的那个 task（连同文件）按 id 删掉。 */
+    public static void cleanupPikpakTrial(Context ctx) {
+        Long t = sTid.get("pikpak");
+        String tok = sTok.get("pikpak");
+        if (t == null || t <= 0 || tok == null || tok.length() < 10) return;
+        try {
+            String cid = sPkCid == null || sPkCid.length() == 0 ? "YUMx5nI8ZU8Ap8pm" : sPkCid;
+            String dev = sPkDev;
+            boolean pc = sPkPc;
+            String uid = PkSign.userIdOf(tok);
+            String du = "https://api-drive.mypikpak.com/drive/v1/tasks?task_ids=" + t
+                    + "&delete_files=true&client_id=" + cid;
+            Map<String, String> hdr = new HashMap<String, String>();
+            hdr.put("Authorization", "Bearer " + tok);
+            hdr.put("X-Client-Id", cid);
+            if (pc) {
+                hdr.put("X-Client-Version", "2.16.1.5956");
+                hdr.put("X-Protocol-Version", "301");
+                hdr.put("User-Agent", PoolMaint.PC_UA);
+            } else if (uid != null && uid.length() > 0) {
+                hdr.put("X-User-Id", uid);
+            }
+            if (dev != null && dev.length() > 0) hdr.put("X-Device-Id", dev);
+            String cap = pc ? PoolMaint.pkCaptchaPc("DELETE:/drive/v1/tasks", dev, uid)
+                    : PkSign.tokenFor("DELETE:/drive/v1/tasks", tok, uid);
+            if (cap != null) hdr.put("X-Captcha-Token", cap);
+            pikDelete(du, hdr);
+            // 29.32：删 task(delete_files=true) 实测文件仍留在 My Pack → 再按 fileId batchDelete 文件
+            String fid2 = sPkFileId;
+            if (fid2 != null && fid2.length() > 5) {
+                try {
+                    String dcap2 = pc ? PoolMaint.pkCaptchaPc("POST:/drive/v1/files:batchTrash", dev, uid)
+                            : PkSign.tokenFor("POST:/drive/v1/files:batchTrash", tok, uid);
+                    Map<String, String> bh = new HashMap<String, String>(hdr);
+                    if (dcap2 != null) bh.put("X-Captcha-Token", dcap2);
+                    bh.put("Content-Type", "application/json");
+                    String body2 = "{\"ids\":[\"" + fid2 + "\"]}";
+                    java.net.HttpURLConnection c2 = (java.net.HttpURLConnection) new java.net.URL(
+                            "https://api-drive.mypikpak.com/drive/v1/files:batchTrash").openConnection();
+                    c2.setRequestMethod("POST"); c2.setConnectTimeout(15000); c2.setReadTimeout(20000);
+                    c2.setDoOutput(true);
+                    for (Map.Entry<String, String> e : bh.entrySet()) c2.setRequestProperty(e.getKey(), e.getValue());
+                    java.io.OutputStream os2 = c2.getOutputStream();
+                    os2.write(body2.getBytes("UTF-8")); os2.flush(); os2.close();
+                    int cc = c2.getResponseCode();
+                    android.util.Log.i("LineTrial", "pikpak 试提交文件已删 fileId=" + fid2 + " code=" + cc);
+                } catch (Throwable t2) {
+                    android.util.Log.w("LineTrial", "pikpak batchDelete file " + t2);
+                }
+            }
+            sPkFileId = "";
+            android.util.Log.i("LineTrial", "pikpak 试提交任务已删 id=" + t + " (picked!=pikpak)");
+        } catch (Throwable tt) {
+            android.util.Log.w("LineTrial", "pikpak cleanupTrial " + tt);
+        } finally {
+            sTid.remove("pikpak"); sTok.remove("pikpak");
+        }
+    }
+
+    // 29.29：PikPak 试提交留下的 task/file 要能在选路后被按 id 删掉（按名删不可靠：dn≠文件名）。
+    static volatile String sPkDev = "", sPkCid = "YUMx5nI8ZU8Ap8pm";
+    static volatile boolean sPkPc = false;
+    /** 29.32：PikPak 试提交完成后的 fileId。删 task(delete_files=true) 实测文件还在 → 还要按 fileId 删文件。 */
+    static volatile String sPkFileId = "";
+
     private static void speedProbePikpak(final Context ctx, final String tok, final String dev,
             final String cid, final boolean pc, final Map<String, String> hdr,
             final String tid, final String uid) {
+        try {
+            sTok.put("pikpak", tok);
+            sTid.put("pikpak", Long.parseLong(tid));
+            sPkDev = dev; sPkCid = cid; sPkPc = pc;
+        } catch (Throwable ignore) { }
         new Thread(new Runnable() {
             public void run() {
                 sSpeedRunning.add("pikpak");
@@ -1607,6 +1720,7 @@ final class LineTrial {
                         }
                     }
                     if (fileId.length() > 0) {
+                        try { sPkFileId = fileId; } catch (Throwable ignore) { }
                         String capF = pc ? PoolMaint.pkCaptchaPc("GET:/drive/v1/files", dev, uid)
                                 : PkSign.tokenFor("GET:/drive/v1/files", tok, uid);
                         Map<String, String> fh = new HashMap<String, String>(hdr);

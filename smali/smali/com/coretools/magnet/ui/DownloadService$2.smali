@@ -147,6 +147,18 @@
 .method public onProgress(JJD)V
     .locals 9
 
+    # A previous line must not overwrite progress after fallback.
+    iget-object v0, p0, Lcom/coretools/magnet/ui/DownloadService$2;->val$line:Ljava/lang/String;
+    sget-object v1, Lcom/coretools/magnet/RetryPlan;->current:Ljava/lang/String;
+    invoke-static {v1}, Lcom/coretools/magnet/RetryPlan;->isEmpty(Ljava/lang/String;)Z
+    move-result v2
+    if-nez v2, :progress_current
+    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v2
+    if-nez v2, :progress_current
+    return-void
+
+    :progress_current
     # 所有线路的统一闸门：取消抛异常中断传输，暂停原地阻塞
     invoke-static {}, Lcom/coretools/magnet/LiveTask;->gate()V
 
@@ -161,51 +173,7 @@
 
     invoke-static/range {v0 .. v6}, Lcom/coretools/magnet/LiveTask;->progress(Ljava/lang/String;JJJ)V
 
-    # 进度到 100% 就地收尾：engine.download 有时不返回，不能只靠 onDone
-    iget-object v0, p0, Lcom/coretools/magnet/ui/DownloadService$2;->this$0:Lcom/coretools/magnet/ui/DownloadService;
-
-    const-wide/16 v7, 0x0
-
-    cmp-long v8, p1, v7
-
-    if-lez v8, :p_not_done
-
-    const-wide/16 v7, 0x0
-
-    cmp-long v8, p3, v7
-
-    if-lez v8, :p_not_done
-
-    # 总量必须 >= 8MB 才允许走「进度到 100% 就地收尾」这条捷径
-    # 云端 status=5 阶段会把 done 临时报成等于 total，小值一律不算完成
-    const-wide/32 v7, 0x800000
-
-    cmp-long v8, p3, v7
-
-    if-gez v8, :p_not_done
-
-    cmp-long v8, p1, p3
-
-    if-gez v8, :p_not_done
-
-    const-wide/16 v1, 0x0
-
-    cmp-long v1, p3, v1
-
-    if-lez v1, :p_not_done
-
-    sget-boolean v1, Lcom/coretools/magnet/LiveTask;->running:Z
-
-    if-eqz v1, :p_not_done
-
-    invoke-static {v0}, Lcom/coretools/magnet/TaskStore;->sweepDelayed(Landroid/content/Context;)V
-
-    # 下完了就算成功：engine.download 不返回也要让 watchdog 停手
-    invoke-static {}, Lcom/coretools/magnet/RetryPlan;->noteSuccess()V
-
-    invoke-static {}, Lcom/coretools/magnet/LiveTask;->finish()V
-
-    :p_not_done
+    # Progress may refer to metadata or an intermediate cloud transfer. Never finish here.
     const-wide/16 v0, 0x0
 
     cmp-long v0, p3, v0

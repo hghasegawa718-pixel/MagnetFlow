@@ -42,22 +42,27 @@ public final class CloudCleanup {
 
     public static void run(final Context ctx) {
         // 兜底清理想在下载/探测进行中跑会误删正在用的云端文件 → 有任务在跑就跳过，下轮再来。
-        if (LiveTask.running) { Log.i(TAG, "skip: task running"); return; }
+        if (LiveTask.anyActive()) { Log.i(TAG, "skip: task running"); return; }
         new Thread(new Runnable() {
             public void run() {
-                if (LiveTask.running) { Log.i(TAG, "skip: task running"); return; }
+                if (LiveTask.anyActive()) { Log.i(TAG, "skip: task running"); return; }
                 try { torbox(ctx); } catch (Throwable t) { Log.w(TAG, "torbox " + t); }
                 saveLast(ctx);
+                if (LiveTask.anyActive()) return;
                 try { pikpak(ctx); } catch (Throwable t) { Log.w(TAG, "pikpak " + t); }
                 saveLast(ctx);
+                if (LiveTask.anyActive()) return;
                 try { terabox(ctx); } catch (Throwable t) { Log.w(TAG, "terabox " + t); }
                 saveLast(ctx);
+                if (LiveTask.anyActive()) return;
                 try {
                     int n = SeedrPurge.purgeAll(ctx);
                     LAST.put("seedr", n);
                 } catch (Throwable t) { Log.w(TAG, "seedr " + t); }
                 saveLast(ctx);
-                // cilizhai 不自动清：有人拿免费号自用，不能动（用户明确要求）
+                // 29.27：用户明确磁力宅也要自动清（刚下的文件 finish 时 CloudPurge 就删，这里兜底清旧残留）
+                try { cilizhai(ctx); } catch (Throwable t) { Log.w(TAG, "cilizhai " + t); }
+                saveLast(ctx);
                 try {
                     LAST.put("ts", System.currentTimeMillis());
                     java.io.FileOutputStream fo = new java.io.FileOutputStream(

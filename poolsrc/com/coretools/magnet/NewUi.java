@@ -35,7 +35,7 @@ import java.util.List;
 /**
  * 自绘界面（本机没有 aapt2，不能加 res/layout）。
  * 由 MainActivity.onCreate 末尾静态调用 install(this)，接管 setContentView；
- * 下载逻辑不重写：点开始后反射原 Activity 的 editMagnet + start()。
+ * 新建任务由 startMagnet 交给 TaskRunner；editMagnet 仅用于回填。
  */
 public final class NewUi {
 
@@ -50,14 +50,15 @@ public final class NewUi {
     private static int BAD = 0xFFDC2626;
     /** 下载页当前分段：0=全部 1=下载中 2=已完成 */
     private static volatile int sSeg = 0;
-    /** 已完成列表的多选模式：长按任意一条进入，选中项按 ts 记 */
+    /** 长按进入多选，同一批文件可能拥有相同的 ts。 */
     private static volatile boolean sMulti = false;
     // 手指按在任务条上（按压中）：1 秒一次的列表重建要暂停，否则长按 view 被重建打断 → 有时能触发有时不能
     private static volatile boolean sHold = false;
-    private static int sDoneFullStreak = 0;
-    private static final java.util.LinkedHashSet<Long> sPicked = new java.util.LinkedHashSet<Long>();
+    private static final java.util.LinkedHashSet<String> sPicked = new java.util.LinkedHashSet<>();
+    private static boolean deleting;
     /** 全局唯一的刷新循环：每次重建页面必须先把上一条停掉，否则旧循环一直更新已分离的 View */
     private static final Handler UI_H = new Handler(Looper.getMainLooper());
+    private static volatile Activity sAct;
     private static Runnable sPoll;
     /** 只重建「下载/已完成」列表，切 tab 时用，避免整页重建。 */
     private static Runnable sRefresh;
@@ -71,11 +72,10 @@ public final class NewUi {
         if (r == null) return;
         UI_H.post(new Runnable() {
             public void run() {
-                try { r.run(); } catch (Throwable ignore) { }
+                try { if (!sMulti && r == sRefresh) r.run(); } catch (Throwable ignore) { }
             }
         });
     }
-    private static volatile long lastSweepAt;
     private static int CARD = 0xFFF2F6FC;
     private static int ACCENT = 0xFF2563EB;
 
@@ -117,6 +117,7 @@ public final class NewUi {
     // ======================= 入口 =======================
 
     public static void install(final Activity act) {
+        sAct = act;
         try {
             android.content.Intent _it = act.getIntent();
             android.util.Log.i("NewUi", "install intent=" + (_it == null ? "null" : _it.getAction())
@@ -145,7 +146,6 @@ public final class NewUi {
             }
         } catch (Throwable ignore) { }
         try {
-            try { PoolAutoRefill.start(act.getApplicationContext()); } catch (Throwable ignore) { }
             try { PoolAlarm.schedule(act.getApplicationContext()); } catch (Throwable ignore) { }
             try { PoolAlarm.requestExemptOnce(act); } catch (Throwable ignore) { }
             try {
@@ -373,6 +373,9 @@ public final class NewUi {
     // ======================= 下载页 =======================
 
     private static View buildDownload(final Activity act, final FrameLayout bodyHost) {
+        sHold = false;
+        sMulti = false;
+        sPicked.clear();
         // 不用 ScrollView：竖向 LinearLayout 固定顺序，空状态单独占剩余空间
         LinearLayout col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -427,6 +430,7 @@ public final class NewUi {
                         segs[k].setTextColor(on ? 0xFFFFFFFF : INK2);
                         segs[k].setBackground(round(on ? ACCENT : 0x00000000, 16, 0));
                     }
+                    if (sSeg != idx) { sMulti = false; sPicked.clear(); }
                     sSeg = idx;
                     // 只重建列表，不重建整页（整页重建要几十个 View，肉眼可见的卡）
                     if (sRefresh != null) { sRefresh.run(); }
@@ -525,74 +529,11 @@ public final class NewUi {
         doneScroll.addView(doneCol);
         stage.addView(doneScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        // ★ 全局长按监听：列表每秒 refreshDone 重建 view，row 自己的 setOnLongClickListener
-        //   会被那次重建打断 → 有时能触发有时不能。这里在固定容器层按坐标判断：
-        //   按住不动 550ms → 找落在哪条 row（row.setTag(rowTs)）→ 进多选。
-        doneScroll.setOnTouchListener(new View.OnTouchListener() {
-            float downX, downY;
-            final boolean[] armed = new boolean[]{false};
-            final Runnable fire = new Runnable() {
-                public void run() {
-                    if (!armed[0]) return;
-                    armed[0] = false;
-                    try {
-                        android.view.View hit = findTaggedRow(doneCol, downX, downY);
-                        if (hit != null && hit.getTag() instanceof Long) {
-                            Long t = (Long) hit.getTag();
-                            if (t != null && t > 0) {
-                                sMulti = true;
-                                sPicked.clear();
-                                sPicked.add(t);
-                                if (sRefresh != null) sRefresh.run();
-                            }
-                        }
-                    } catch (Throwable ignore) { }
-                }
-            };
-            public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
-                try {
-                    switch (e.getActionMasked()) {
-                        case android.view.MotionEvent.ACTION_DOWN:
-                            downX = e.getRawX(); downY = e.getRawY(); armed[0] = true;
-                            UI_H.removeCallbacks(fire);
-                            UI_H.postDelayed(fire, 350);
-                            break;
-                        case android.view.MotionEvent.ACTION_MOVE:
-                            if (Math.abs(e.getRawX() - downX) > dp(act, 14)
-                                    || Math.abs(e.getRawY() - downY) > dp(act, 14)) {
-                                armed[0] = false;
-                                UI_H.removeCallbacks(fire);
-                            }
-                            break;
-                        case android.view.MotionEvent.ACTION_UP:
-                        case android.view.MotionEvent.ACTION_CANCEL:
-                            armed[0] = false;
-                            UI_H.removeCallbacks(fire);
-                            break;
-                    }
-                } catch (Throwable ignore) { }
-                return false;   // 滚动/点击仍交给 ScrollView 自己
-            }
-        });
         final Runnable refreshDone = new Runnable() {
             public void run() {
                 // 手指还按着任务条 → 先别重建列表（否则长按的 view 被移除，long click 丢失）
-                if (sHold) { UI_H.postDelayed(this, 300L); return; }
-                // 最强兜底：进度 100% 但引擎不再回调 onDone 的挂死场景，
-                // UI 轮询自己强制收尾（RetryWatch 线程可能已随服务消亡）
-                if (LiveTask.running && LiveTask.done > 0 && LiveTask.total > 0
-                        && LiveTask.done >= LiveTask.total) {
-                    if (++sDoneFullStreak > 5) {
-                        sDoneFullStreak = 0;
-                        android.util.Log.i("NewUi", "done>=total streak -> force finish");
-                        LiveTask.finish();
-                        try { TaskStore.sweep(act); } catch (Throwable ignore) { }
-                    }
-                } else {
-                    sDoneFullStreak = 0;
-                }
-                android.util.Log.i("NewUi", "refreshDone: running=" + LiveTask.running
-                        + " done=" + LiveTask.done + " total=" + LiveTask.total + " seg=" + sSeg);
+                if (sHold) return;
+                // 进度到 100% 时可能仍在发布文件。只有下载层能发出终态。
                 // 账号页停留时的自动刷新：poolstatus / 磁力宅账号文件一变就重建，
                 // 否则后台体检把 token 判失效了，页面还停在“上次验证有效”的旧状态。
                 if (sCurTab == 1 && sPages != null && sPages.length > 1 && sPages[1] != null) {
@@ -624,7 +565,8 @@ public final class NewUi {
                 boolean wantDone = sSeg == 0 || sSeg == 2;
                 if (!wantDone) ts = new java.util.ArrayList<org.json.JSONObject>();
                 java.util.List<org.json.JSONObject> running =
-                        wantLive ? TaskStore.listRunning(act) : new java.util.ArrayList<org.json.JSONObject>();
+                        wantLive && !LiveTask.running && LiveTask.RUNS.isEmpty()
+                                ? TaskStore.listRunning(act) : new java.util.ArrayList<org.json.JSONObject>();
                 for (int ri = 0; ri < running.size(); ri++) {
                     org.json.JSONObject ro = running.get(ri);
                     String rn = ro.optString("name", "下载中");
@@ -664,8 +606,11 @@ public final class NewUi {
                     rlp.bottomMargin = dp(act, 8);
                     doneCol.addView(rc, rlp);
                 }
-                try { com.coretools.magnet.LiveTask.mirrorFeatured(); } catch (Throwable ignore) { }
-                boolean hasFeatured = com.coretools.magnet.LiveTask.featured() != null;
+                final LiveTask.Run primary = UiTaskControls.primary();
+                boolean hasFeatured = primary != null;
+                final long done = hasFeatured ? primary.done : LiveTask.done;
+                final long total = hasFeatured ? primary.total : LiveTask.total;
+                final long rate = hasFeatured ? primary.rate : LiveTask.rate;
                 if ((LiveTask.running || hasFeatured) && wantLive) {
                     doneScroll.setVisibility(View.VISIBLE);
                     empty.setVisibility(View.GONE);
@@ -675,10 +620,19 @@ public final class NewUi {
                     live.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
                     // 标题只放文件名（两行、自动换行），线路和进度放下面灰字行，
                     // 跟已完成卡片一致——文件名长的时候不会把线路名挤没。
-                    String liveLine = LiveTask.lineOrLast();
+                    String liveLine = hasFeatured ? primary.line : LiveTask.lineOrLast();
                     if (liveLine == null || liveLine.length() == 0) liveLine = "?";
-                    String liveName = LiveTask.name;
+                    String liveName = hasFeatured ? primary.name : LiveTask.name;
                     if (liveName == null || liveName.length() == 0) liveName = "抓取元数据中";
+                    // 29.38：多文件任务卡片标题用 "N 个文件"（下面把选中的文件全列出来）
+                    int selN0 = 0;
+                    try {
+                        if (hasFeatured && primary.selection != null && primary.selection.names != null
+                                && primary.selection.names.length() > 0) {
+                            selN0 = primary.selection.names.split("\n").length;
+                        }
+                    } catch (Throwable ignore) { }
+                    if (selN0 > 1) liveName = selN0 + " 个文件";
                     LinearLayout liveHead = new LinearLayout(act);
                     liveHead.setOrientation(LinearLayout.HORIZONTAL);
                     liveHead.setGravity(Gravity.CENTER_VERTICAL);
@@ -695,70 +649,62 @@ public final class NewUi {
                     ltlp.leftMargin = dp(act, 10);
                     liveHead.addView(liveTitle, ltlp);
                     live.addView(liveHead);
-                    String pct = LiveTask.total > 0
-                            ? (LiveTask.done * 100 / LiveTask.total) + "%  " + human(LiveTask.done) + " / " + human(LiveTask.total)
-                            : LiveTask.stage;
+                    // 29.38：多文件时把选中的文件名/大小全部列出（原来卡片只显示单个 name）
+                    try {
+                        if (hasFeatured && primary.selection != null && primary.selection.names != null
+                                && primary.selection.names.length() > 0) {
+                            String[] fl = primary.selection.names.split("\n");
+                            if (fl.length > 1) {
+                                StringBuilder fb = new StringBuilder();
+                                for (int fi = 0; fi < fl.length && fi < 100; fi++) {
+                                    String ln = fl[fi];
+                                    int sp = ln.lastIndexOf('\t');
+                                    String fn = sp > 0 ? ln.substring(0, sp) : ln;
+                                    String fs = "";
+                                    if (sp > 0) {
+                                        try { fs = human(Long.parseLong(ln.substring(sp + 1).trim())); }
+                                        catch (Throwable ignore) { }
+                                    }
+                                    if (fi > 0) fb.append('\n');
+                                    fb.append("· ").append(fn);
+                                    if (fs.length() > 0) fb.append("  ").append(fs);
+                                }
+                                TextView flv = label(act, fb.toString(), 11, INK2, Typeface.NORMAL);
+                                flv.setMaxLines(200);
+                                live.addView(flv);
+                            }
+                        }
+                    } catch (Throwable ignore) { }
+                    String pct = total > 0 ? (done * 100 / total) + "%  " + human(done) + " / " + human(total)
+                            : (hasFeatured ? primary.stage : LiveTask.stage);
                     LinearLayout liveRow = new LinearLayout(act);
                     liveRow.setOrientation(LinearLayout.HORIZONTAL);
                     liveRow.setGravity(Gravity.CENTER_VERTICAL);
                     liveRow.addView(label(act, pct
-                                    + (LiveTask.rate > 0 ? "  ·  " + human(LiveTask.rate) + "/s" : "")
+                                    + (rate > 0 ? "  ·  " + human(rate) + "/s" : "")
                                     + "  ·  " + liveLine,
                             11, INK2, Typeface.NORMAL), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    final TextView pauseBtn = label(act, LiveTask.paused() ? "继续" : "暂停", 11,
-                            LiveTask.paused() ? ACCENT : INK2, Typeface.BOLD);
+                    final boolean prepPri = isPreparing(primary);
+                    final TextView pauseBtn = label(act, prepPri ? "转纯BT"
+                                    : (UiTaskControls.paused(primary) ? "继续" : "暂停"), 11,
+                            (prepPri || UiTaskControls.paused(primary)) ? ACCENT : INK2, Typeface.BOLD);
                     LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     plp.rightMargin = dp(act, 14);
                     liveRow.addView(pauseBtn, plp);
                     pauseBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
-                            if (LiveTask.paused()) {
-                                LiveTask.requestResume();
-                                pauseBtn.setText("暂停");
-                                pauseBtn.setTextColor(INK2);
-                                toast(act, "继续下载");
-                            } else {
-                                LiveTask.requestPause();
-                                pauseBtn.setText("继续");
-                                pauseBtn.setTextColor(ACCENT);
-                                toast(act, "已暂停");
-                            }
+                            if (isPreparing(primary)) { confirmSwitchToBt(act, primary); return; }
+                            toast(act, UiTaskControls.toggle(primary));
+                            requestRefresh();
                         }
                     });
                     TextView cancelBtn = label(act, "取消", 11, BAD, Typeface.BOLD);
                     liveRow.addView(cancelBtn);
                     cancelBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
-                            // 分两级：先走「优雅取消」，2.5 秒后如果任务还在，
-                            // 直接杀进程 —— 之前试过 ctl_cancel 文件、abortAll、
-                            // clearRunning、删 nextline，用户实测仍然取消不掉，
-                            // 说明还有第三方线程（RetryWatch / PoolService /
-                            // libtorrent）绕过了所有检查点。
-                            // 杀进程是唯一能保证停下来的手段。
-                            toast(act, "正在取消…");
-                            try {
-                                LiveTask.requestCancel();
-                                HttpAbort.abortAll();
-                                new java.io.File(act.getFilesDir(), "ctl_cancel").createNewFile();
-                                new java.io.File(act.getFilesDir(), "nextline.txt").delete();
-                                RetryPlan.clearPending();
-                                TaskStore.clearRunning(act);
-                            } catch (Throwable ignore) { }
-
-                            // 立刻重建任务列表：数据层停了但 UI 不重绘，
-                            // 用户看到的就是「点了取消，卡片还挂着」。
-                            if (sRefresh != null) {
-                                try { sRefresh.run(); } catch (Throwable ignore) { }
-                            }
-                            // 800ms 后再刷一次，等 LiveTask.finish() 把 running 置 false
-                            UI_H.postDelayed(new Runnable() {
-                                public void run() {
-                                    try {
-                                        if (sRefresh != null) sRefresh.run();
-                                    } catch (Throwable ignore) { }
-                                }
-                            }, 900L);
+                            toast(act, UiTaskControls.cancel(act, primary));
+                            requestRefresh();
                         }
                     });
                     live.addView(liveRow);
@@ -766,7 +712,7 @@ public final class NewUi {
                     android.widget.ProgressBar pb = new android.widget.ProgressBar(act, null,
                             android.R.attr.progressBarStyleHorizontal);
                     pb.setMax(10000);
-                    pb.setProgress(LiveTask.total > 0 ? (int) (LiveTask.done * 10000 / LiveTask.total) : 0);
+                    pb.setProgress(total > 0 ? (int) (done * 10000 / total) : 0);
                     LinearLayout.LayoutParams pbl = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 6));
                     pbl.topMargin = dp(act, 6);
@@ -777,7 +723,7 @@ public final class NewUi {
                     doneCol.addView(live, lp2);
                     // 并行 BT 任务卡片（第二条及以后的磁力）
                     for (final com.coretools.magnet.LiveTask.Run pr : com.coretools.magnet.LiveTask.parallelRuns()) {
-                        if (pr.key != null && pr.key.equals(com.coretools.magnet.LiveTask.featuredKey)) continue;
+                        if (pr == primary || pr.finished) continue;
                         LinearLayout pl = new LinearLayout(act);
                         pl.setOrientation(LinearLayout.VERTICAL);
                         LinearLayout pr1 = new LinearLayout(act);
@@ -785,7 +731,23 @@ public final class NewUi {
                         pr1.setGravity(Gravity.CENTER_VERTICAL);
                         String pn = pr.name == null || pr.name.length() == 0 ? pr.magnet : pr.name;
                         int ppct = pr.total > 0 ? (int) (pr.done * 100 / pr.total) : 0;
-                        pl.addView(label(act, pn, 12, INK, Typeface.BOLD));
+                        // 29.22：并行 BT 卡片原来只加了一行标题、漏了类型图标；
+                        // 视频那张走的是主卡/完成卡所以有图标，第二条起（zip 等）就没有。
+                        // 这里补上跟主卡一致的 iconAsset（zip → format_compress）。
+                        LinearLayout prHead = new LinearLayout(act);
+                        prHead.setOrientation(LinearLayout.HORIZONTAL);
+                        prHead.setGravity(Gravity.CENTER_VERTICAL);
+                        android.widget.ImageView pIcon = new android.widget.ImageView(act);
+                        android.graphics.Bitmap pIb = assetBitmap(act, iconAsset(pn));
+                        if (pIb != null) pIcon.setImageBitmap(pIb);
+                        else pIcon.setVisibility(View.GONE);
+                        pIcon.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                        prHead.addView(pIcon, new LinearLayout.LayoutParams(dp(act, 38), dp(act, 38)));
+                        TextView pTitle = label(act, pn, 12, INK, Typeface.BOLD);
+                        LinearLayout.LayoutParams pTlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                        pTlp.leftMargin = dp(act, 10);
+                        prHead.addView(pTitle, pTlp);
+                        pl.addView(prHead);
                         String pline = pr.line == null ? "" : pr.line;
                         String pstat = ppct + "%"
                                 + (pr.rate > 0 ? "  ·  " + human(pr.rate) + "/s" : "")
@@ -793,25 +755,26 @@ public final class NewUi {
                                 + (pr.stage != null && pr.stage.length() > 0 ? "  ·  " + pr.stage : "");
                         pr1.addView(label(act, pstat, 11, INK2, Typeface.NORMAL),
                                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                        final TextView pp = label(act, pr.paused ? "继续" : "暂停", 11, INK2, Typeface.BOLD);
+                        final boolean prepPr = isPreparing(pr);
+                        final TextView pp = label(act, prepPr ? "转纯BT" : (pr.paused ? "继续" : "暂停"), 11,
+                                prepPr ? ACCENT : INK2, Typeface.BOLD);
                         LinearLayout.LayoutParams pplp2 = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         pplp2.rightMargin = dp(act, 12);
                         pr1.addView(pp, pplp2);
                         pp.setOnClickListener(new View.OnClickListener() {
                             public void onClick(View v) {
-                                if (pr.paused) { com.coretools.magnet.LiveTask.resumeRun(pr.key); toast(act, "并行任务继续"); }
-                                else { com.coretools.magnet.LiveTask.pauseRun(pr.key); toast(act, "并行任务已暂停"); }
-                                try { if (sRefresh != null) sRefresh.run(); } catch (Throwable ignore) { }
+                                if (isPreparing(pr)) { confirmSwitchToBt(act, pr); return; }
+                                toast(act, UiTaskControls.toggle(pr));
+                                requestRefresh();
                             }
                         });
                         TextView pc = label(act, "取消", 11, BAD, Typeface.BOLD);
                         pr1.addView(pc);
                         pc.setOnClickListener(new View.OnClickListener() {
                             public void onClick(View v) {
-                                com.coretools.magnet.LiveTask.cancelRun(pr.key);
-                                toast(act, "正在取消并行任务…");
-                                try { if (sRefresh != null) sRefresh.run(); } catch (Throwable ignore) { }
+                                toast(act, UiTaskControls.cancel(act, pr));
+                                requestRefresh();
                             }
                         });
                         pl.addView(pr1);
@@ -829,10 +792,7 @@ public final class NewUi {
                         doneCol.addView(pl, pllp);
                     }
                 }
-                if (sSeg == 1 && !LiveTask.running) {
-                    android.util.Log.i("NewUi", "seg=下载中 but LiveTask.running=false (ts=" + ts.size()
-                            + " running=" + running.size() + ")");
-                }
+                if (ts.isEmpty()) { sMulti = false; sPicked.clear(); }
                 if (ts.isEmpty() && running.isEmpty() && !((LiveTask.running || hasFeatured) && wantLive)) {
                     doneScroll.setVisibility(View.GONE);
                     empty.setVisibility(View.VISIBLE);
@@ -846,16 +806,14 @@ public final class NewUi {
                     bar.setOrientation(LinearLayout.HORIZONTAL);
                     bar.setGravity(Gravity.CENTER_VERTICAL);
                     bar.setPadding(dp(act, 4), dp(act, 6), dp(act, 4), dp(act, 6));
+                    final java.util.Set<String> displayed = new java.util.LinkedHashSet<>();
+                    for (JSONObject row : ts) displayed.add(TaskDeletion.key(row));
+                    sPicked.retainAll(displayed);
                     TextView allBtn = label(act, "全选", 13, ACCENT, Typeface.BOLD);
                     allBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
-                            java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
-                            boolean allOn = !cur.isEmpty();
-                            for (org.json.JSONObject c : cur) {
-                                if (!sPicked.contains(c.optLong("ts", 0))) { allOn = false; break; }
-                            }
-                            if (allOn) sPicked.clear();
-                            else for (org.json.JSONObject c : cur) sPicked.add(c.optLong("ts", 0));
+                            if (sPicked.containsAll(displayed)) sPicked.clear();
+                            else sPicked.addAll(displayed);
                             if (sRefresh != null) sRefresh.run();
                         }
                     });
@@ -863,84 +821,14 @@ public final class NewUi {
                     TextView delBtn = label(act, "  删除选中(" + sPicked.size() + ")  ", 13, BAD, Typeface.BOLD);
                     delBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
-                            if (sPicked.isEmpty()) { toast(act, "先勾选要删的条目"); return; }
-                            new AlertDialog.Builder(act)
-                                    .setTitle("删除 " + sPicked.size() + " 条？")
-                                    .setMessage("同时删除对应的已下载文件（不可恢复）")
-                                    .setPositiveButton("删除", new android.content.DialogInterface.OnClickListener() {
-                                        public void onClick(android.content.DialogInterface d, int w) {
-                                            // 删文件（MediaStore delete/IO）放后台线程：同步做在主线程时
-                                            // 确认弹窗会在 onClick 返回前一直不消失（用户报“点删除要等很久弹窗才走”）
-                                            final java.util.Set<Long> pick = new java.util.HashSet<Long>(sPicked);
-                                            sPicked.clear();
-                                            sMulti = false;
-                                            new Thread(new Runnable() {
-                                                public void run() {
-                                                    java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
-                                                    int n = 0;
-                                                    // 1) 先把记录删完（快），立刻刷 UI；不要让删文件（MediaStore）拖住列表刷新
-                                                    for (org.json.JSONObject c : cur) {
-                                                        long t = c.optLong("ts", 0);
-                                                        if (!pick.contains(t)) continue;
-                                                        TaskStore.remove(act, t, c.optString("name", ""));
-                                                        n++;
-                                                    }
-                                                    final int nn = n;
-                                                    UI_H.post(new Runnable() { public void run() {
-                                                        if (sRefresh != null) sRefresh.run();
-                                                    }});
-                                                    // 2) 再删对应文件，删完再刷一次并提示
-                                                    for (org.json.JSONObject c : cur) {
-                                                        long t = c.optLong("ts", 0);
-                                                        if (!pick.contains(t)) continue;
-                                                        deleteFileFor(act, c.optString("uri", ""), c.optString("name", ""));
-                                                    }
-                                                    UI_H.post(new Runnable() { public void run() {
-                                                        if (sRefresh != null) sRefresh.run();
-                                                        toast(act, "已删除 " + nn + " 条");
-                                                    }});
-                                                }
-                                            }, "ui-del").start();
-                                        }
-                                    })
-                                    .setNegativeButton("取消", null)
-                                    .show();
+                            confirmDeletion(act, true);
                         }
                     });
                     bar.addView(delBtn);
                     TextView recBtn = label(act, "  仅删记录(" + sPicked.size() + ")  ", 13, ACCENT, Typeface.BOLD);
                     recBtn.setOnClickListener(new View.OnClickListener() {
                         public void onClick(View v) {
-                            if (sPicked.isEmpty()) { toast(act, "先勾选要删的条目"); return; }
-                            new AlertDialog.Builder(act)
-                                    .setTitle("仅删除 " + sPicked.size() + " 条记录？")
-                                    .setMessage("只删列表记录，不删除已下载的文件（记录不可恢复）")
-                                    .setPositiveButton("仅删记录", new android.content.DialogInterface.OnClickListener() {
-                                        public void onClick(android.content.DialogInterface d, int w) {
-                                            final java.util.Set<Long> pick = new java.util.HashSet<Long>(sPicked);
-                                            sPicked.clear();
-                                            sMulti = false;
-                                            new Thread(new Runnable() {
-                                                public void run() {
-                                                    java.util.List<org.json.JSONObject> cur = TaskStore.list(act);
-                                                    int n = 0;
-                                                    for (org.json.JSONObject c : cur) {
-                                                        long t = c.optLong("ts", 0);
-                                                        if (!pick.contains(t)) continue;
-                                                        TaskStore.remove(act, t, c.optString("name", ""));
-                                                        n++;
-                                                    }
-                                                    final int nn = n;
-                                                    UI_H.post(new Runnable() { public void run() {
-                                                        if (sRefresh != null) sRefresh.run();
-                                                        toast(act, "已删记录 " + nn + " 条（文件保留）");
-                                                    }});
-                                                }
-                                            }, "ui-delrec").start();
-                                        }
-                                    })
-                                    .setNegativeButton("取消", null)
-                                    .show();
+                            confirmDeletion(act, false);
                         }
                     });
                     bar.addView(recBtn);
@@ -952,6 +840,15 @@ public final class NewUi {
                         }
                     });
                     bar.addView(exitBtn);
+                    for (int i = 0; i < bar.getChildCount(); i++) {
+                        TextView action = (TextView) bar.getChildAt(i);
+                        action.setGravity(Gravity.CENTER);
+                        action.setMinHeight(dp(act, 48));
+                        action.setPadding(0, 0, 0, 0);
+                        action.setText(action.getText().toString().trim());
+                        action.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT,
+                                i == 0 ? 0.65f : i == 3 ? 1f : 1.45f));
+                    }
                     LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     blp.bottomMargin = dp(act, 4);
@@ -959,32 +856,29 @@ public final class NewUi {
                 }
                 for (final org.json.JSONObject o : ts) {
                     final String rowNameStr = o.optString("name", "?");
-                    final long rowTs = o.optLong("ts", 0);
-                    LinearLayout row = new LinearLayout(act);
-                    try { row.setTag(Long.valueOf(rowTs)); } catch (Throwable ignore) { }
+                    final String rowKey = TaskDeletion.key(o);
+                    final LinearLayout row = new LinearLayout(act);
+                    row.setTag(rowKey);
                     // 长按 350ms 进多选（比系统 ~500ms 短）；按下暂停列表重建，抬起恢复
                     final Runnable rowHold = new Runnable() {
                         public void run() {
-                            if (!sHold || sMulti) return;
-                            sMulti = true;
-                            sPicked.clear();
-                            sPicked.add(rowTs);
-                            sHold = false;
-                            if (sRefresh != null) sRefresh.run();
+                            if (!sHold || sMulti || !row.isAttachedToWindow()) return;
+                            row.performLongClick();
                         }
                     };
                     row.setOnTouchListener(new View.OnTouchListener() {
-                        float y0;
+                        float x0, y0;
                         public boolean onTouch(View v, android.view.MotionEvent e) {
                             switch (e.getActionMasked()) {
                                 case android.view.MotionEvent.ACTION_DOWN:
                                     sHold = true;
+                                    x0 = e.getRawX();
                                     y0 = e.getRawY();
                                     UI_H.removeCallbacks(rowHold);
-                                    UI_H.postDelayed(rowHold, 350);
+                                    if (!sMulti) UI_H.postDelayed(rowHold, 350);
                                     break;
                                 case android.view.MotionEvent.ACTION_MOVE:
-                                    if (Math.abs(e.getRawY() - y0) > dp(act, 16)) {
+                                    if (Math.abs(e.getRawY() - y0) > dp(act, 16) || Math.abs(e.getRawX() - x0) > dp(act, 16)) {
                                         UI_H.removeCallbacks(rowHold);
                                         sHold = false;
                                     }
@@ -1032,7 +926,7 @@ public final class NewUi {
                     rowCb.setFocusable(false);
                     if (sMulti) {
                         rowCb.setVisibility(View.VISIBLE);
-                        rowCb.setChecked(sPicked.contains(rowTs));
+                        rowCb.setChecked(sPicked.contains(rowKey));
                     } else {
                         rowCb.setVisibility(View.GONE);
                     }
@@ -1040,29 +934,30 @@ public final class NewUi {
                     if (sMulti) {
                         row.setOnClickListener(new View.OnClickListener() {
                             public void onClick(View v) {
-                                if (sPicked.contains(rowTs)) sPicked.remove(rowTs);
-                                else sPicked.add(rowTs);
+                                if (sPicked.contains(rowKey)) sPicked.remove(rowKey);
+                                else sPicked.add(rowKey);
                                 if (sRefresh != null) sRefresh.run();
                             }
                         });
                     } else {
                         row.setOnClickListener(new View.OnClickListener() {
                             public void onClick(View v) {
-                                openTask(act, o.optString("uri", ""), o.optString("name", ""));
+                                if (!sMulti && v.isAttachedToWindow()) openTask(act, o.optString("uri", ""), o.optString("name", ""));
                             }
                         });
                         final View.OnLongClickListener rowLc = new View.OnLongClickListener() {
                             public boolean onLongClick(View v) {
+                                if (sMulti || !v.isAttachedToWindow()) return true;
+                                sHold = false;
                                 sMulti = true;
                                 sPicked.clear();
-                                sPicked.add(rowTs);
+                                sPicked.add(rowKey);
                                 if (sRefresh != null) sRefresh.run();
                                 return true;
                             }
                         };
-                        // 整条都能长按进多选：把监听递归绑到 icon/文字/复选框上（之前只有 row 自己，
-                        // 命中区域太小）。
-                        bindLongClickAll(row, row, rowLc);
+                        // 子控件只显示内容，由整行统一处理轻触、按压保护与系统无障碍长按。
+                        row.setOnLongClickListener(rowLc);
                     }
                     LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1075,25 +970,9 @@ public final class NewUi {
                 }
             }
         };
-        final android.os.Handler doneH = new android.os.Handler(android.os.Looper.getMainLooper());
-        Runnable loop = new Runnable() {
-            public void run() {
-                if (act.isFinishing() || (android.os.Build.VERSION.SDK_INT >= 17 && act.isDestroyed())) return;
-                try { refreshDone.run(); } catch (Throwable ignore) { }
-                // 兜底扫盘：某些线路下完不回调进度/不返回，靠这里保证记录能落
-                try {
-                    if (System.currentTimeMillis() - lastSweepAt > 6000L) {
-                        lastSweepAt = System.currentTimeMillis();
-                        final android.app.Activity ac = act;
-                        new Thread(new Runnable() {
-                            public void run() { try { TaskStore.sweep(ac); } catch (Throwable ignore) { } }
-                        }, "ui-sweep").start();
-                    }
-                } catch (Throwable ignore) { }
-                doneH.postDelayed(this, 4000L);
-            }
-        };
-        loop.run();
+        sRefresh = refreshDone;
+        refreshDone.run();
+        final Handler pageHandler = new Handler(Looper.getMainLooper());
 
         final ScrollView logScroll = new ScrollView(act);
         final TextView log = new TextView(act);
@@ -1118,12 +997,12 @@ public final class NewUi {
         stage.addView(logScroll, logLp);
         sProbeLogScroll = logScroll;
 
-        final Handler h = UI_H;
-        if (sPoll != null) { try { UI_H.removeCallbacks(sPoll); } catch (Throwable ignore) { } sPoll = null; }
+        final Handler h = pageHandler;
         final boolean[] autoHidden = new boolean[]{ false };
         final Runnable[] poll = new Runnable[1];
         poll[0] = new Runnable() {
             public void run() {
+                if (sRefresh != refreshDone || sPoll != this || act.isFinishing() || act.isDestroyed()) return;
                 try {
                     String t = (String) getField(act, "tvLog");
                     if (t != null && t.contains("=== 探测")) {
@@ -1132,7 +1011,9 @@ public final class NewUi {
                         status.setText("就绪 · " + shortStatus(act));
                         status.setTextColor(proxyAlive(act) ? INK2 : 0xFFD9534F);
                     }
-                    if (t != null && t.contains("=== 探测")) {
+                    if (sMulti) {
+                        logScroll.setVisibility(View.GONE);
+                    } else if (t != null && t.contains("=== 探测")) {
                         int cut = t.lastIndexOf("=== 探测");
                         if (cut > 0) t = t.substring(cut);
                         log.setText(t);
@@ -1159,7 +1040,6 @@ public final class NewUi {
                 h.postDelayed(poll[0], 800);
             }
         };
-        sRefresh = refreshDone;
         sPoll = poll[0];
         // 每秒重建一次任务列表。
         // 原来只在特定事件（发布/失败/取消按钮）里调 sRefresh.run()，
@@ -1168,13 +1048,14 @@ public final class NewUi {
         h.postDelayed(new Runnable() {
             public void run() {
                 try {
-                    if (act.isFinishing()) return;
+                    if (act.isFinishing() || act.isDestroyed() || sRefresh != refreshDone) return;
                     // 多选工具条正在用：不跑这一秒级整表重建。
                     // 否则“删除选中”按钮的 view 会在按压中途被 removeAllViews 摘掉 → click 丢失，
                     // 表现就是点几次都没反应（选中项变化/删除确认仍会直接调 sRefresh.run() 重建）。
-                    if (!sMulti) refreshDone.run();
+                    boolean active = !LiveTask.RUNS.isEmpty() || LiveTask.running;
+                    if (!sMulti && (active || sCurTab == 1)) refreshDone.run();
                     try {
-                        if (!LiveTask.running && !LiveTask.taskSlotBusy()) {
+                        if (!LiveTask.anyActive()) {
                             // 兼容旧单条 pending_magnet.txt
                             java.io.File pfOld = new java.io.File(act.getFilesDir(), "pending_magnet.txt");
                             if (pfOld.exists() && pfOld.length() > 0) {
@@ -1199,11 +1080,9 @@ public final class NewUi {
                                         try {
                                             org.json.JSONObject q = new org.json.JSONObject(first);
                                             String qm = q.optString("m", "");
-                                            Settings.setSelectedIdx(act, q.optString("idx", ""));
-                                            Settings.setSelectedTotal(act, q.optInt("tot", 0));
-                                            Settings.setSelectedNames(act, q.optString("names", ""));
-                                            if (qm.length() > 0) { SubmitLog.log("pending queue start " + SubmitLog.shortOf(qm)); startMagnet(act, qm); }
-                                        } catch (Throwable ignoreQ) { }
+                                            if (qm.length() > 0) startMagnet(act, qm, new TaskSelection(
+                                                    q.optString("idx", ""), q.optInt("tot", 0), q.optString("names", "")));
+                                        } catch (Exception badQueue) { toast(act, "旧任务选择无效，请重新选择文件"); }
                                     }
                                 }
                             }
@@ -1214,6 +1093,21 @@ public final class NewUi {
             }
         }, 1000L);
         h.postDelayed(poll[0], 500);
+        col.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) { }
+            public void onViewDetachedFromWindow(View v) {
+                pageHandler.removeCallbacksAndMessages(null);
+                if (sRefresh != refreshDone) return;
+                sRefresh = null;
+                sPoll = null;
+                sMulti = false;
+                sHold = false;
+                sPicked.clear();
+                sProbeLogScroll = null;
+                sPages = null;
+                sHudOverlay = null;
+            }
+        });
         bodyHost.setTag(log);
         return col;
     }
@@ -1233,7 +1127,7 @@ public final class NewUi {
         sp.bottomMargin = dp(act, 10);
         col.addView(sub, sp);
 
-        String[] lines = {"bt", "webseed", "p2sp", "pikpak", "terabox", "torbox", "seedr", "cilizhai"};
+        String[] lines = RouteRound.Engine.ids();
         int total = 0;
         java.util.Map<String, String> hs = poolStatus(act);
         for (String l : lines) {
@@ -1457,6 +1351,13 @@ public final class NewUi {
 
     // ======================= 我的页 =======================
 
+    private static boolean isIgnoringBattery(Activity act) {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) act.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(act.getPackageName());
+        } catch (Throwable t) { return false; }
+    }
+
     private static View buildMine(final Activity act) {
         ScrollView sc = new ScrollView(act);
         LinearLayout col = new LinearLayout(act);
@@ -1464,7 +1365,64 @@ public final class NewUi {
         col.setPadding(dp(act, 14), dp(act, 6), dp(act, 14), dp(act, 14));
         sc.addView(col);
 
-        col.addView(label(act, "代理", 15, INK, Typeface.BOLD));
+        // ===== 后台保护（HyperOS greeze 冻结导致切后台选路/下载停住）=====
+        col.addView(label(act, "后台保护", 15, INK, Typeface.BOLD));
+        final TextView bgState = label(act, "", 12, INK2, Typeface.NORMAL);
+        LinearLayout.LayoutParams bglp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bglp.topMargin = dp(act, 6);
+        col.addView(bgState, bglp);
+        final TextView bgFix = label(act, "允许后台运行（忽略电池优化）", 13, ACCENT, Typeface.BOLD);
+        bglp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bglp.topMargin = dp(act, 8);
+        col.addView(bgFix, bglp);
+        final TextView bgMiui = label(act, "小米：自启动 / 省电无限制 / 锁后台", 13, ACCENT, Typeface.BOLD);
+        bglp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bglp.topMargin = dp(act, 8);
+        col.addView(bgMiui, bglp);
+        final Runnable bgRefresh = new Runnable() { public void run() {
+            boolean ok = isIgnoringBattery(act);
+            bgState.setText(ok ? "忽略电池优化：已开启（Doze 白名单）"
+                    : "忽略电池优化：未开启 —— 切后台会被 HyperOS greeze 冻结，选路/下载停住");
+            bgState.setTextColor(ok ? INK2 : 0xFFD9534F);
+        }};
+        bgRefresh.run();
+        bgFix.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    android.content.Intent i = new android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    i.setData(android.net.Uri.parse("package:" + act.getPackageName()));
+                    act.startActivity(i);
+                } catch (Throwable t) {
+                    try {
+                        act.startActivity(new android.content.Intent(
+                                android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Throwable ignore) { }
+                }
+                bgState.postDelayed(bgRefresh, 1200);
+            }
+        });
+        bgMiui.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    android.content.Intent i = new android.content.Intent();
+                    i.setComponent(new android.content.ComponentName("com.miui.securitycenter",
+                            "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+                    act.startActivity(i);
+                } catch (Throwable t) {
+                    try {
+                        act.startActivity(new android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + act.getPackageName())));
+                    } catch (Throwable ignore) { }
+                }
+            }
+        });
+        LinearLayout.LayoutParams bgsep = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bgsep.topMargin = dp(act, 18);
+        col.addView(label(act, "代理", 15, INK, Typeface.BOLD), bgsep);
         final EditText proxy = new EditText(act);
         proxy.setHint("HTTP 代理，如 10.0.2.2:7890，留空=直连");
         proxy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -1587,12 +1545,15 @@ public final class NewUi {
         gp3.topMargin = dp(act, 16);
         col.addView(label(act, "下载文件", 15, INK, Typeface.BOLD), gp3);
 
-        final TextView filesInfo = label(act, downloadSummary(act), 12, INK2, Typeface.NORMAL);
+        final TextView filesInfo = label(act, "正在统计下载…", 12, INK2, Typeface.NORMAL);
         col.addView(filesInfo);
         filesInfo.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 openPubFolder(act);
-                filesInfo.setText(downloadSummary(act));
+                new Thread(() -> {
+                    String summary = downloadSummary(act);
+                    filesInfo.post(() -> filesInfo.setText(summary));
+                }, "download-summary").start();
             }
         });
 
@@ -1601,7 +1562,7 @@ public final class NewUi {
             col.addView(label(act, lastClean, 11, INK2, Typeface.NORMAL));
         }
 
-        TextView storage = label(act, Tools.storageSummary(act), 11, INK2, Typeface.NORMAL);
+        TextView storage = label(act, "正在统计存储…", 11, INK2, Typeface.NORMAL);
         LinearLayout.LayoutParams stp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         stp2.topMargin = dp(act, 10);
@@ -1613,24 +1574,57 @@ public final class NewUi {
         ccp.topMargin = dp(act, 10);
         col.addView(clearCache, ccp);
         final TextView storageRef = storage;
+        new Thread(() -> {
+            String summary = Tools.storageSummary(act.getApplicationContext());
+            String files = downloadSummary(act);
+            UI_H.post(() -> {
+                if (act.isFinishing() || act.isDestroyed()) return;
+                storageRef.setText(summary);
+                filesInfo.setText(files);
+            });
+        }, "storage-summary").start();
         clearCache.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                long freed = Tools.clearCache(act.getApplicationContext());
-                toast(act, freed > 0 ? "已清理 " + (freed / 1048576) + " MB 缓存" : "缓存已经很少了");
-                storageRef.setText(Tools.storageSummary(act));
+                v.setEnabled(false);
+                Context app = act.getApplicationContext();
+                new Thread(() -> {
+                    try {
+                        long freed = Tools.clearCache(app);
+                        String summary = Tools.storageSummary(app);
+                        UI_H.post(() -> {
+                            if (!v.isAttachedToWindow()) return;
+                            toast(app, "已释放 " + human(freed));
+                            storageRef.setText(summary);
+                        });
+                    } finally { UI_H.post(() -> v.setEnabled(true)); }
+                }, "cache-clean").start();
             }
         });
 
-        TextView cleanTmp = label(act, "清理下载残留（半截文件/空文件）", 13, ACCENT, Typeface.NORMAL);
+        TextView cleanTmp = label(act, "清理超过一天的临时下载文件", 13, ACCENT, Typeface.NORMAL);
         LinearLayout.LayoutParams ctp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ctp.topMargin = dp(act, 10);
         col.addView(cleanTmp, ctp);
         cleanTmp.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                long freed = Tools.cleanTemp(act.getApplicationContext());
-                toast(act, freed > 0 ? "已清理 " + (freed / 1024) + " KB" : "没有需要清理的残留");
-                filesInfo.setText(downloadSummary(act));
+            public void onClick(final View v) {
+                v.setEnabled(false);
+                final Context app = act.getApplicationContext();
+                new Thread(new Runnable() {
+                    public void run() {
+                        String message;
+                        try { message = Tools.cleanTempSummary(app); }
+                        catch (Exception e) { message = "清理失败：" + e.getClass().getSimpleName(); }
+                        final String result = message;
+                        final String files = downloadSummary(act);
+                        UI_H.post(new Runnable() { public void run() {
+                            if (act.isFinishing() || act.isDestroyed() || !v.isAttachedToWindow()) return;
+                            v.setEnabled(true);
+                            filesInfo.setText(files);
+                            toast(app, result);
+                        }});
+                    }
+                }, "ui-clean-temp").start();
             }
         });
 
@@ -1693,7 +1687,7 @@ public final class NewUi {
             ClipData cd = cm.getPrimaryClip();
             if (cd != null && cd.getItemCount() > 0) {
                 String t = String.valueOf(cd.getItemAt(0).coerceToText(act));
-                if (t.startsWith("magnet:")) in.setText(t.trim());
+                    if (in.length() == 0 && t.startsWith("magnet:")) in.setText(t.trim());
             }
         } catch (Throwable ignored) { }
 
@@ -1763,21 +1757,7 @@ public final class NewUi {
         final String m = normalizeMagnet(magnetRaw);
         if (m == null) { toast(act, "先填 magnet 或 infohash"); return; }
         SubmitLog.log("forcePreview start " + SubmitLog.shortOf(m));
-        // 新磁力必须清掉上一条种子的文件勾选：sel_idx 是持久化的，
-        // 上一条多文件种子留下 picks=7 会污染 BBB 这种单文件任务，
-        // 造成 torbox 已 createtorrent 成功却报“选中文件不在种子内”。
-        // 下载中也能解析新磁力：只有槽空闲时才清上一任务的勾选/取消标记；
-        // 正在下载时清 ctl_cancel 会打断在跑的取消/停止状态，清勾选会污染它的容量判断。
-        if (!LiveTask.taskSlotBusy()) {
-            try {
-                Settings.setSelectedIdx(act, "");
-                Settings.setSelectedTotal(act, 0);
-                Settings.setSelectedNames(act, "");
-            } catch (Throwable ignore) { }
-            // 新任务开始：清掉上一任务残留的 ctl_cancel/ctl_pause（否则 probeAll 全是
-            // LineProbe("skipped")，选路显示"云端不可用"、picked none）
-            try { LiveTask.resetForNewTask(); } catch (Throwable ignore) { }
-        }
+        // 预览只产生候选文件；提交时才创建选择快照，避免干扰其他 Run。
         final AlertDialog wait = new AlertDialog.Builder(act)
                 .setTitle("正在抓种子元数据")
                 .setMessage("通过 DHT/peer 获取文件列表，通常 10~30 秒…")
@@ -1810,8 +1790,6 @@ public final class NewUi {
                                 })
                                 .setNeutralButton("整包下载", new android.content.DialogInterface.OnClickListener() {
                                     public void onClick(android.content.DialogInterface d, int w) {
-                                        Settings.setSelectedIdx(act, "");
-                                        Settings.setSelectedTotal(act, 0);
                                         startMagnet(act, m);
                                     }
                                 })
@@ -2036,56 +2014,36 @@ public final class NewUi {
                     on++;
                 }
                 if (on == 0) { toast(act, "至少要勾一个文件"); return; }
-                // 已下载过（私有 downloads 或公共 Download/CoreTools 里已有完整同大小文件）：
-                // 别当新任务重下，否则选到 bt 后 libtorrent 认为没东西可下，会 60 秒被 RetryWatch 判死换线。
-                try {
-                    java.io.File dd = new java.io.File(act.getFilesDir(), "downloads");
-                    java.io.File pub = new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
-                            android.os.Environment.DIRECTORY_DOWNLOADS), "CoreTools");
-                    boolean allDone = true;
-                    for (int i = 0; i < n; i++) {
-                        if (!sel[i]) continue;
-                        String pp = files.get(i).path;
-                        int sl = pp.lastIndexOf('/');
-                        String nm = sl >= 0 ? pp.substring(sl + 1) : pp;
-                        long sz = files.get(i).size;
-                        boolean found = false;
-                        for (java.io.File d : new java.io.File[]{dd, pub}) {
-                            if (d == null || !d.exists()) continue;
-                            java.io.File[] lf = d.listFiles();
-                            if (lf == null) continue;
-                            for (java.io.File f0 : lf) {
-                                if (f0.length() != sz) continue;
-                                String fn = f0.getName();
-                                if (fn.equals(nm) || fn.startsWith(nm + " (")) { found = true; break; }
-                            }
-                            if (found) break;
-                        }
-                        if (!found) { allDone = false; break; }
-                    }
-                    if (allDone) {
-                        toast(act, "这些文件已经在本地下载完成，无需重复下载");
-                        dlg.dismiss();
+                StringBuilder sn = new StringBuilder();
+                for (int i = 0; i < n; i++) {
+                    if (!sel[i]) continue;
+                    String path = files.get(i).path;
+                    if (path == null || path.isEmpty() || path.indexOf('\n') >= 0) {
+                        toast(act, "文件名无效，请重新解析");
                         return;
                     }
-                } catch (Throwable ignore) { }
+                    if (sn.length() > 0) sn.append('\n');
+                    sn.append(path.substring(path.lastIndexOf('/') + 1)).append('\t').append(files.get(i).size);
+                }
+                final TaskSelection selection = new TaskSelection(sb.toString(), n, sn.toString());
+                final Context app = act.getApplicationContext();
+                final Runnable owner = sRefresh;
                 dlg.dismiss();
-                Settings.setSelectedIdx(act, sb.toString());
-                Settings.setSelectedTotal(act, n);
-                try {
-                    StringBuilder sn = new StringBuilder();
-                    for (int i = 0; i < n; i++) {
-                        if (!sel[i]) continue;
-                        String pp0 = files.get(i).path;
-                        int sl0 = pp0.lastIndexOf('/');
-                        String nm0 = sl0 >= 0 ? pp0.substring(sl0 + 1) : pp0;
-                        if (sn.length() > 0) sn.append('\n');
-                        sn.append(nm0).append('\t').append(files.get(i).size);
-                    }
-                    Settings.setSelectedNames(act, sn.toString());
-                } catch (Throwable ignore) { }
-                toast(act, "只下选中的 " + on + " 个文件（云端离线）");
-                startMagnet(act, magnet);
+                new Thread(new Runnable() { public void run() {
+                    boolean complete = false;
+                    try {
+                        complete = UiCompletedFiles.containsAll(selection.names,
+                                new java.io.File(app.getFilesDir(), "downloads"), app.getExternalFilesDir("downloads"),
+                                new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
+                                        android.os.Environment.DIRECTORY_DOWNLOADS), PubMove.SUB));
+                    } catch (SecurityException ignored) { }
+                    final boolean found = complete;
+                    UI_H.post(new Runnable() { public void run() {
+                        if (act.isFinishing() || act.isDestroyed() || owner != sRefresh) return;
+                        if (found) toast(act, "这些文件已经在本地下载完成，无需重复下载");
+                        else startMagnet(act, magnet, selection);
+                    }});
+                }}, "ui-check-download").start();
             }
         });
         render.run();
@@ -2240,6 +2198,10 @@ public final class NewUi {
     }
 
     private static void startMagnet(final Activity act, String magnet) {
+        startMagnet(act, magnet, TaskSelection.all());
+    }
+
+    private static void startMagnet(final Activity act, String magnet, TaskSelection selection) {
         magnet = normalizeMagnet(magnet);
         if (magnet == null) {
             toast(act, "需要 magnet 链接或 40 位 infohash");
@@ -2247,7 +2209,12 @@ public final class NewUi {
         }
         // 每个任务同一套流程（解析→选路→下载），各自独立的 LiveTask.Run；不再有全局单槽/排队/并行旁路。
         try {
-            com.coretools.magnet.TaskRunner.start(act, magnet);
+            LiveTask.Run started = TaskRunner.start(act.getApplicationContext(), magnet, selection);
+            if (started == null) {
+                toast(act, "任务已存在或参数有误，请核对磁力和文件选择");
+                return;
+            }
+            if (sHudOverlay != null) sHudOverlay.target = started;
             SubmitLog.log("startMagnet " + SubmitLog.shortOf(magnet));
             try {
                 Field f = act.getClass().getDeclaredField("editMagnet");
@@ -2374,16 +2341,21 @@ public final class NewUi {
 
     private static void watchPendingMagnet(final Activity act) {
         final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable owner = sRefresh;
         h.postDelayed(new Runnable() {
             public void run() {
-                if (act.isFinishing() || (android.os.Build.VERSION.SDK_INT >= 17 && act.isDestroyed())) return;
+                if (owner == null || owner != sRefresh || act.isFinishing() || act.isDestroyed()) return;
                 try {
-                    String m = act.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-                            .getString("pending_magnet", "");
+                    android.content.SharedPreferences cfg = act.getSharedPreferences("cfg", Context.MODE_PRIVATE);
+                    String m = cfg.getString("pending_magnet", "");
                     if (m != null && m.startsWith("magnet:")) {
-                        act.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
-                                .remove("pending_magnet").apply();
-                        startMagnet(act, m);
+                        String idx = cfg.getString("pending_idx", "");
+                        int total = cfg.getInt("pending_total", 0);
+                        String names = cfg.getString("pending_names", "");
+                        cfg.edit().remove("pending_magnet").remove("pending_idx")
+                                .remove("pending_total").remove("pending_names").apply();
+                        try { startMagnet(act, m, new TaskSelection(idx, total, names)); }
+                        catch (IllegalArgumentException bad) { toast(act, "种子文件选择已失效，请重新选择"); }
                     }
                 } catch (Throwable ignore) { }
                 h.postDelayed(this, 1500L);
@@ -2416,55 +2388,49 @@ public final class NewUi {
 
     private static String downloadSummary(Activity act) {
         try {
-            java.io.File priv = act.getExternalFilesDir("downloads");
             int n = 0;
             long sz = 0;
-            n += countFiles(priv, null);
-            // 公共目录用 MediaStore 查（Scoped Storage 下直接 listFiles 拿不到）
-            try {
-                android.database.Cursor cur = act.getContentResolver().query(
-                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                        new String[]{android.provider.MediaStore.Downloads.SIZE,
-                                android.provider.MediaStore.Downloads.RELATIVE_PATH},
-                        android.provider.MediaStore.Downloads.RELATIVE_PATH + " LIKE ?",
-                        new String[]{"%" + PubMove.SUB + "%"}, null);
-                if (cur != null) {
-                    while (cur.moveToNext()) { n++; sz += cur.getLong(0); }
-                    cur.close();
-                }
-            } catch (Throwable ignore) { }
-            java.io.File[] p2 = priv == null ? null : priv.listFiles();
-            if (p2 != null) for (java.io.File f : p2) if (f.isFile()) sz += f.length();
-            return "已下载 " + n + " 个文件 · " + (sz / 1048576) + " MB\n"
-                    + "位置：Download/CoreTools 或 Android/data/" + act.getPackageName() + "/files/downloads";
+            for (JSONObject row : TaskStore.list(act)) {
+                if (row.optString("uri", "").isEmpty() || row.has("failed")) continue;
+                n++;
+                sz += row.optLong("size", 0);
+            }
+            return "历史中的已保存文件：" + n + " 个 · " + human(sz) + "\n打开 Download/" + PubMove.SUB;
         } catch (Throwable t) { return "读取下载目录失败"; }
     }
 
-    private static int countFiles(java.io.File dir, long[] size) {
-        if (dir == null) return 0;
-        java.io.File[] fs = dir.listFiles();
-        if (fs == null) return 0;
-        int n = 0;
-        for (java.io.File f : fs) {
-            if (f.isDirectory()) n += countFiles(f, size);
-            else n++;
-        }
-        return n;
-    }
-
-    /** 删除已下载文件（MediaStore 条目或普通文件）。 */
-    private static String deleteFileFor(Activity act, String uri, String name) {
-        try {
-            if (uri != null && uri.startsWith("content://")) {
-                int n = act.getContentResolver().delete(android.net.Uri.parse(uri), null, null);
-                return n > 0 ? "已删除文件" : "文件已不存在";
-            }
-            if (uri != null && uri.startsWith("file://")) {
-                java.io.File f = new java.io.File(android.net.Uri.parse(uri).getPath());
-                return f.delete() ? "已删除文件" : "文件已不存在";
-            }
-        } catch (Throwable t) { return "删除失败：" + t.getClass().getSimpleName(); }
-        return "没有可删除的文件";
+    private static void confirmDeletion(final Activity act, final boolean withFiles) {
+        if (deleting) { toast(act, "正在处理上一次删除"); return; }
+        if (sPicked.isEmpty()) { toast(act, "先勾选要删的条目"); return; }
+        final java.util.Set<String> targets = new java.util.LinkedHashSet<>(sPicked);
+        final Context app = act.getApplicationContext();
+        new AlertDialog.Builder(act)
+                .setTitle((withFiles ? "删除 " : "仅移除 ") + targets.size() + " 条记录？")
+                .setMessage(withFiles ? "同时删除对应的本地文件（不可恢复）。文件删除失败将保留记录。"
+                        : "只删列表记录，保留已下载文件。记录不可恢复。")
+                .setPositiveButton(withFiles ? "删除" : "仅删记录", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        if (deleting) return;
+                        deleting = true;
+                        sPicked.clear();
+                        sMulti = false;
+                        toast(app, "正在处理 " + targets.size() + " 条记录…");
+                        requestRefresh();
+                        new Thread(new Runnable() {
+                            public void run() {
+                                String message;
+                                try { message = TaskStore.deleteSelected(app, targets, withFiles).summary(withFiles); }
+                                catch (Exception e) { message = "删除中断，请核对文件和记录：" + e.getClass().getSimpleName(); }
+                                final String result = message;
+                                UI_H.post(new Runnable() { public void run() {
+                                    deleting = false;
+                                    requestRefresh();
+                                    Toast.makeText(app, result, Toast.LENGTH_LONG).show();
+                                }});
+                            }
+                        }, "ui-del").start();
+                    }
+                }).setNegativeButton("取消", null).show();
     }
 
     private static void openPubFolder(Activity act) {
@@ -2572,48 +2538,6 @@ public final class NewUi {
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".pdf")) return "application/pdf";
         return "*/*";
-    }
-
-    /** 按屏幕坐标找落在哪条任务 row（行在 build 时 setTag(rowTs)）。 */
-    private static android.view.View findTaggedRow(android.view.ViewGroup g, float rawX, float rawY) {
-        int[] loc = new int[2];
-        for (int i = g.getChildCount() - 1; i >= 0; i--) {
-            android.view.View c = g.getChildAt(i);
-            if (c.getVisibility() != android.view.View.VISIBLE) continue;
-            c.getLocationOnScreen(loc);
-            if (rawY >= loc[1] && rawY <= loc[1] + c.getHeight()
-                    && rawX >= loc[0] && rawX <= loc[0] + c.getWidth()) {
-                if (c.getTag() instanceof Long) return c;
-                if (c instanceof android.view.ViewGroup) {
-                    android.view.View deep = findTaggedRow((android.view.ViewGroup) c, rawX, rawY);
-                    if (deep != null) return deep;
-                }
-                return null;
-            }
-        }
-        return null;
-    }
-
-    /** 把长按监听递归绑到整棵子树（只要按着这一条就能触发，别只认 row 自己那点区域）。 */
-    private static void bindLongClickAll(final android.view.View v, final android.view.View row,
-                                        final android.view.View.OnLongClickListener l) {
-        try {
-            v.setOnLongClickListener(l);
-            // 关键：setOnLongClickListener 会让子 View 变成 clickable 并自己消费触摸，
-            // 子 View 没有 onClick → 点击被吞，row 的 onClick（openTask）永远不触发。
-            // 所以子 View 也挂 onClick → 转发到整行的 performClick()。
-            if (v != row) {
-                v.setOnClickListener(new android.view.View.OnClickListener() {
-                    public void onClick(android.view.View x) { row.performClick(); }
-                });
-            }
-            if (v instanceof android.view.ViewGroup) {
-                android.view.ViewGroup g = (android.view.ViewGroup) v;
-                for (int i = 0; i < g.getChildCount(); i++) {
-                    bindLongClickAll(g.getChildAt(i), row, l);
-                }
-            }
-        } catch (Throwable ignore) { }
     }
 
     private static String human(long b) {
@@ -3473,7 +3397,46 @@ public final class NewUi {
 
     /** 并行任务选路时也弹出雷达（和主线同一套 overlay，读 routehud.json 快照）。 */
     public static void showParallelRadar() {
-        try { if (sHudOverlay != null) { sHudOverlay.showAndReset(); } } catch (Throwable ignore) { }
+        showParallelRadar(LiveTask.cur());
+    }
+
+    public static void showParallelRadar(final LiveTask.Run run) {
+        final RouteHudOverlay overlay = sHudOverlay;
+        if (overlay == null) return;
+        UI_H.post(new Runnable() { public void run() {
+            if (overlay != sHudOverlay || !overlay.isAttachedToWindow()) return;
+            if (run != null && (run.finished || LiveTask.RUNS.get(run.key) != run)) return;
+            overlay.target = run;
+            overlay.showAndReset();
+        }});
+    }
+
+    /** 「准备中」阶段的任务，暂停没意义：把暂停按钮换成「转纯BT」，点了先弹确认框。 */
+    private static boolean isPreparing(LiveTask.Run r) {
+        if (r == null) return false;
+        String st = r.stage == null ? "" : r.stage;
+        // 选路中/等待换线也属于“没在下载”的阶段，暂停无意义 → 同样给「转纯BT」
+        return "准备中".equals(st) || st.contains("云端转存") || st.contains("转存中")
+                || st.contains("选路") || st.contains("尝试下一条线路");
+    }
+
+    /** 确认框：确定要转纯 BT 吗？ */
+    private static void confirmSwitchToBt(final Activity act, final LiveTask.Run run) {
+        try {
+            new AlertDialog.Builder(act)
+                    .setTitle("确定要转纯 BT 吗？")
+                    .setMessage("任务在「准备中」停留过久可以直接转纯 BT 下载；转后不再等待当前云线。")
+                    .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener() {
+                        public void onClick(android.content.DialogInterface d, int w) {
+                            run.preferBt = true;
+                            HttpAbort.abort(run);
+                            toast(act, "已转纯 BT");
+                            requestRefresh();
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable ignore) { }
     }
     private static volatile android.view.View sProbeLogScroll;   // 页面里那个“=== 探测”文本块
 
@@ -3482,6 +3445,7 @@ public final class NewUi {
      * 平时完全隐藏（GONE），不占界面。
      */
     private static final class RouteHudOverlay extends FrameLayout {
+        private LiveTask.Run target;
         final RouteHudView radar;
         TextView probeBox;
         TextView probeLog;
@@ -3498,7 +3462,8 @@ public final class NewUi {
                                 String t = (String) tObj;
                                 int cut = t.lastIndexOf("=== 探测");
                                 if (cut > 0) t = t.substring(cut);
-                                if (probeLog != null) probeLog.setText(t);
+                                String lg = radar.logText();
+                                if (probeLog != null) probeLog.setText(lg.length() > 0 ? lg : t);
                                 if (probeScroll != null) probeScroll.fullScroll(View.FOCUS_DOWN);
                             }
                             if (probeBox != null) {
@@ -3518,7 +3483,7 @@ public final class NewUi {
             act = c instanceof Activity ? (Activity) c : null;
             setVisibility(View.GONE);
             setAlpha(0f);
-            setBackgroundColor(0xC80B101C);
+            setBackgroundColor(0xF20B101C);
             setClickable(true);   // 挡住下层点击，防误触
             radar = new RouteHudView(c);
             radar.setAutoHide(new Runnable() {
@@ -3536,7 +3501,7 @@ public final class NewUi {
             probeBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             probeBox.setTextColor(0xFFC9D8F2);
             probeBox.setGravity(Gravity.CENTER);
-            probeBox.setBackground(round(0xDD0B1220, 12, 0));
+            probeBox.setBackground(round(0xF20B1220, 12, 0));
             probeBox.setPadding(dp(c, 14), dp(c, 8), dp(c, 14), dp(c, 8));
             probeBox.setText("探测中…");
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
@@ -3553,13 +3518,13 @@ public final class NewUi {
             probeLog.setTypeface(Typeface.MONOSPACE);
             probeLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
             probeLog.setTextColor(0xFFB6C2D6);
-            probeLog.setBackground(round(0xCC111827, 10, 0));
+            probeLog.setBackground(round(0xEE111827, 10, 0));
             probeLog.setPadding(dp(c, 10), dp(c, 6), dp(c, 10), dp(c, 6));
             // 内容上下滚动（像网页滚动条那样）：外面套一个 ScrollView
             probeLog.setBackground(null);
             probeLog.setPadding(dp(c, 6), dp(c, 4), dp(c, 6), dp(c, 4));
             probeScroll = new ScrollView(c);
-            probeScroll.setBackground(round(0xCC111827, 10, 0));
+            probeScroll.setBackground(round(0xEE111827, 10, 0));
             probeScroll.setPadding(dp(c, 4), dp(c, 2), dp(c, 4), dp(c, 2));
             probeScroll.setVerticalScrollBarEnabled(true);
             probeScroll.addView(probeLog);
@@ -3585,16 +3550,8 @@ public final class NewUi {
             quit.setBackground(round(0xFFB3261E, 22, 0));
             quit.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    try {
-                        LiveTask.requestCancel();
-                        HttpAbort.abortAll();
-                        new java.io.File(c.getFilesDir(), "ctl_cancel").createNewFile();
-                        new java.io.File(c.getFilesDir(), "nextline.txt").delete();
-                        RetryPlan.clearPending();
-                        TaskStore.clearRunning(c);
-                    } catch (Throwable ignore) { }
-                    try { if (sRefresh != null) sRefresh.run(); } catch (Throwable ignore) { }
-                    try { Toast.makeText(c, "已退出", Toast.LENGTH_SHORT).show(); } catch (Throwable ignore) { }
+                    toast(c, UiTaskControls.cancel(c, target));
+                    requestRefresh();
                     hide();
                 }
             });
@@ -3617,12 +3574,20 @@ public final class NewUi {
             animate().alpha(1f).setDuration(200).start();
         }
 
+        @Override protected void onDetachedFromWindow() {
+            tick.removeCallbacks(sync);
+            animate().cancel();
+            target = null;
+            super.onDetachedFromWindow();
+        }
+
         void showAndReset() {
             radar.resetForProbe();
             show();
         }
 
         void hide() {
+            tick.removeCallbacks(sync);
             if (getVisibility() != View.VISIBLE) return;
             animate().cancel();
             animate().alpha(0f).setDuration(320).withEndAction(new Runnable() {
@@ -3637,8 +3602,8 @@ public final class NewUi {
      * 纯自绘，无资源依赖，和 NewUi 其它部分一样不需要 aapt2。
      */
     private static final class RouteHudView extends View {
-        private static final String[] LINES = {"bt", "webseed", "p2sp", "pikpak",
-                "terabox", "torbox", "seedr", "cilizhai", "xunlei"};
+        private static final String[] LINES = RouteRound.Engine.ids();
+        private JSONObject lastHud;
         private static final int ST_IDLE = 0, ST_PROBING = 1, ST_OK = 2, ST_DROP = 3, ST_PICKED = 4;
 
         String curPhase() { return phase; }
@@ -3667,6 +3632,9 @@ public final class NewUi {
         private String hudStage = "";       // 选路阶段：probe/drop/speed/trial/pick（routehud.json 真实数据）
         private long hudMtime = 0;
         private final String[] extra = new String[LINES.length];   // 节点下方的小字：bps / 试提交 ms / 判死原因
+        private String lastLog = "";    // routehud.json 的 probe_log：探测过程文本（顶部日志框显示）
+
+        String logText() { return lastLog; }
 
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3678,6 +3646,12 @@ public final class NewUi {
         private final Runnable frame = new Runnable() {
             public void run() {
                 if (!attached) return;
+                if (!isShown()) {
+                    // 隐藏时只观察换线，不绘制、不读文件。
+                    tick();
+                    postDelayed(this, 1000L);
+                    return;
+                }
                 sweep += 2.4f;
                 pulse += 0.05f;
                 if (switchP < 1f) { switchP += 0.045f; if (switchP >= 1f) switchP = 1f; }
@@ -3715,13 +3689,26 @@ public final class NewUi {
         @Override
         protected void onDetachedFromWindow() {
             attached = false;
+            removeCallbacks(frame);
+            h.removeCallbacksAndMessages(null);
             super.onDetachedFromWindow();
         }
 
         // ---------- 数据：LiveTask 实时 + 决策文件 ----------
 
         private void tick() {
-            final String line = LiveTask.lineOrLast();
+            final RouteHudOverlay parent = getParent() instanceof RouteHudOverlay ? (RouteHudOverlay) getParent() : null;
+            final LiveTask.Run owner = parent == null ? null : parent.target;
+            if (owner != null && (owner.finished || owner.cancel || LiveTask.RUNS.get(owner.key) != owner)) {
+                if (isShown()) requestHide();
+                return;
+            }
+            final long round = showSince;
+            final String line = owner == null ? LiveTask.lineOrLast() : (owner.line == null ? "" : owner.line);
+            final boolean running = owner == null ? LiveTask.running : owner.running;
+            final long done = owner == null ? LiveTask.done : owner.done;
+            final long total = owner == null ? LiveTask.total : owner.total;
+            final long rate = owner == null ? LiveTask.rate : owner.rate;
             final long now = System.currentTimeMillis();
 
             // 换线检测 → 流光动画。遮罩可能已经收起（选路完成→等落盘→到点隐藏），
@@ -3738,12 +3725,23 @@ public final class NewUi {
                 }
             }
             if (line.length() > 0) lastLine = line;
+            if (!isShown()) return;
+            if (owner != null && owner.hud != null && owner.hud != lastHud) {
+                lastHud = owner.hud;
+                applyHud(lastHud);
+            }
+            if (owner != null && idxOf(line) >= 0) {
+                pickedName = line;
+                pickedIdx = idxOf(line);
+                st[pickedIdx] = ST_PICKED;
+                hudStage = "pick";
+            }
 
             boolean pickStage = "pick".equals(hudStage) && pickedName.length() > 0;
             // 下载完成后 running=false、done/rate 被清 → 原来 landed 永远为 false，
             // 雷达就卡在“等首次落盘…”不收起（11:40 cilizhai 11.9MB 那条已落盘入库仍卡住）。
-            boolean landed = (LiveTask.running && (LiveTask.done > 0 || LiveTask.rate > 0))
-                    || (LiveTask.finished && !LiveTask.cancel);
+            boolean landed = (running && (done > 0 || rate > 0))
+                    || (owner == null && LiveTask.finished && !LiveTask.cancel);
             // 只要有实际字节/速度就别等 hudStage 走到 "pick" 了：21:27 那轮 hudStage 停在 drop
             // （低清拒收）→ 掉进 else 分支要挂满 5 分钟才隐藏，用户看着“落盘了雷达还不关”。
             if (landed) {
@@ -3765,18 +3763,18 @@ public final class NewUi {
             } else if (pickStage) {
                 if (pickShownAt == 0) pickShownAt = now;
                 phase = (switchedFromPick ? "换线 → " + line : "选路完成 · 选中 " + pickedName)
-                        + (LiveTask.running ? " · 下载中" : " · 完成");
+                        + (running ? " · 下载中" : " · 完成");
                 StringBuilder sb = new StringBuilder();
-                if (LiveTask.running && LiveTask.total > 0) {
-                    sb.append(LiveTask.done * 100 / LiveTask.total).append("% · ")
-                      .append(human(LiveTask.done)).append("/").append(human(LiveTask.total));
-                } else if (LiveTask.running) {
-                    sb.append(LiveTask.stage);
+                if (running && total > 0) {
+                    sb.append(done * 100 / total).append("% · ")
+                      .append(human(done)).append("/").append(human(total));
+                } else if (running) {
+                    sb.append(owner == null ? LiveTask.stage : owner.stage);
                 } else {
                     sb.append("判死 ").append(countState(ST_DROP)).append(" 线 · 实测 ")
                       .append(countState(ST_OK)).append(" 线");
                 }
-                if (LiveTask.running && LiveTask.rate > 0) sb.append(" · ").append(human(LiveTask.rate)).append("/s");
+                if (running && rate > 0) sb.append(" · ").append(human(rate)).append("/s");
                 sub = sb.toString();
                 if (now - pickShownAt > 3500L) requestHide();
             } else {
@@ -3787,11 +3785,13 @@ public final class NewUi {
                 // 探测可能跑到 80~120 秒（8 条线路 + pick 决策）；45 秒就自动隐藏会让用户
                 // 只看到任务卡“选路中”而雷达不见了。保持到 5 分钟或选路真正完成。
                 if (showSince > 0 && now - showSince > 300000L
-                        && !LiveTask.running && !LiveTask.taskSlotBusy()) requestHide();
+                        && !running && !LiveTask.taskSlotBusy()) requestHide();
             }
 
             // 后台读真实探测快照（RouteSelector2 逐阶段写 routehud.json）
-            final android.content.Context ctx = getContext();
+            // 快照文件由多个下载共享，不能拿另一任务的决策当作本次选择。
+            if (owner != null) return;
+            final android.content.Context ctx = getContext().getApplicationContext();
             new Thread(new Runnable() {
                 public void run() {
                     try {
@@ -3808,12 +3808,16 @@ public final class NewUi {
                         final org.json.JSONObject r = new org.json.JSONObject(new String(b, 0, off, "UTF-8"));
                         if (r.optLong("ts", 0) + 3000L < showSince) return;   // 上一轮任务的旧快照
                         h.post(new Runnable() {
-                            public void run() { applyHud(r); }
+                            public void run() {
+                                if (attached && isShown() && round == showSince && (parent == null || owner == parent.target)) applyHud(r);
+                            }
                         });
                     } catch (Throwable ignore) { }
                 }
             }, "hud-json").start();
 
+            // 绑定任务已有实际线路，不读全局旧决策覆盖它。
+            if (owner != null) return;
             // 后台读选路决策文件（mtime 变了才解析）
             new Thread(new Runnable() {
                 public void run() {
@@ -3837,7 +3841,9 @@ public final class NewUi {
                         if (last == null) return;
                         final org.json.JSONObject r = new org.json.JSONObject(last);
                         h.post(new Runnable() {
-                            public void run() { applyDecision(r); }
+                            public void run() {
+                                if (attached && isShown() && round == showSince && (parent == null || owner == parent.target)) applyDecision(r);
+                            }
                         });
                     } catch (Throwable ignore) { }
                 }
@@ -3850,10 +3856,26 @@ public final class NewUi {
             return n;
         }
 
+        /** 判死原因压缩成 ≤8 字的短标签，避免相邻节点文字互相重叠。 */
+        private static String shortWhy(String why) {
+            if (why == null) return "判死";
+            String s = why;
+            s = s.replaceFirst("^本次不可用[（(]", "");
+            s = s.replaceFirst("^试提交失败\\[[^\\]]*\\]\\s*", "");
+            int cut = s.indexOf('（');
+            if (cut < 0) cut = s.indexOf('(');
+            if (cut > 0) s = s.substring(0, cut);
+            s = s.trim();
+            if (s.length() > 8) s = s.substring(0, 8) + "…";
+            return s.length() == 0 ? "判死" : s;
+        }
+
         /** 按 routehud.json 真实快照渲染：dead=判死+原因，speed=实测 bps，trial=试提交 ms，picked=选中。 */
         private void applyHud(org.json.JSONObject r) {
             String stage = r.optString("stage", "");
             hudStage = stage;
+            String plog = r.optString("probe_log", "");
+            if (plog.length() > 0) lastLog = plog;
             for (int i = 0; i < LINES.length; i++) {
                 if (st[i] != ST_PICKED) st[i] = ST_PROBING;
                 extra[i] = "";
@@ -3876,7 +3898,8 @@ public final class NewUi {
                     int bar = sw.indexOf(" | ");
                     if (bar > 0) sw = sw.substring(0, bar);
                     sw = sw.replaceAll("infohash=[0-9a-fA-F]+", "").replaceAll("\\[hash\\]", "").trim();
-                    extra[ix] = sw.length() > 60 ? sw.substring(0, 60) + "…" : sw;
+                    // 雷达节点上只放短原因（长原因互相叠）；完整原因在顶部日志框
+                    extra[ix] = shortWhy(sw);
                 } else if ("picked".equals(stt)) {
                     st[ix] = ST_PICKED;
                     extra[ix] = bps > 0 ? human(bps) + "/s" : (tms > 0 ? "无实测·试提交" + tms + "ms" : "选中");
@@ -3885,9 +3908,15 @@ public final class NewUi {
                     extra[ix] = human(bps) + "/s";
                 } else if ("trial".equals(stt)) {
                     st[ix] = ST_OK;
-                    extra[ix] = tms > 0 ? "无实测·试提交" + tms + "ms" : "试OK";
+                    // 29.25：还在测速阶段时别急着写“无实测”，先显示动态“测速中…”
+                    extra[ix] = "speed".equals(stage) ? "测速中"
+                            : (tms > 0 ? "无实测·试提交" + tms + "ms" : "试OK");
                 } else if ("alive".equals(stt) || "speed".equals(stt)) {
                     st[ix] = ST_OK;
+                    // 29.25：各阶段动态状态（onDraw 里会加轮转的点）
+                    if ("speed".equals(stage)) extra[ix] = "测速中";
+                    else if ("trial".equals(stage)) extra[ix] = "试提交中";
+                    else if ("probe".equals(stage) || "drop".equals(stage)) extra[ix] = "探测中";
                 }
             }
             String picked = r.optString("picked", "");
@@ -3901,6 +3930,22 @@ public final class NewUi {
                 phase = "选路完成 · 选中 " + pickedName;
                 sub = "9 线并行 · 判死 " + countState(ST_DROP) + " · 实测 " + countState(ST_OK)
                         + (el > 0 ? " · " + el + "ms" : "");
+            } else if ("trial".equals(stage)) {
+                // 探测过程实时文案：顶部框要能看出“现在在哪一步”
+                phase = "云盘试提交中 · 验证种子";
+                sub = "探测 " + countState(ST_PROBING) + " · 试提交OK " + countState(ST_OK)
+                        + " · 判死 " + countState(ST_DROP);
+            } else if ("speed".equals(stage)) {
+                phase = "实测测速中 · 拉直链 2MB";
+                sub = "已实测 " + countState(ST_OK) + " 线 · 候选 " + (LINES.length - countState(ST_DROP));
+            } else if ("drop".equals(stage)) {
+                phase = "过滤候选 · 淘汰无效线路";
+                sub = "剩余候选 " + (LINES.length - countState(ST_DROP));
+            } else if (hudStage.length() == 0 || "probe".equals(stage)) {
+                if (countState(ST_PROBING) == LINES.length) {
+                    phase = "测线路 · 9 线并行探测中…";
+                    sub = "";
+                }
             }
             invalidate();
         }
@@ -4078,6 +4123,13 @@ public final class NewUi {
                     float ew = p.measureText(extra[i]);
                     float ex = Math.max(4 * d, Math.min(W - 4 * d - ew, nx[i] - ew / 2));
                     String exs = extra[i];
+                    // 29.25：进行中的状态加轮转点（雷达每帧重绘，动画自然）
+                    if (exs.equals("测速中") || exs.equals("试提交中") || exs.equals("探测中")) {
+                        int nd = (int) ((System.currentTimeMillis() / 400L) % 4L);
+                        StringBuilder sp = new StringBuilder(exs);
+                        for (int q = 0; q < nd; q++) sp.append('.');
+                        exs = sp.toString();
+                    }
                     float maxEx = Math.min(150f * d, W * 0.44f);
                     if (p.measureText(exs) > maxEx) {
                         exs = android.text.TextUtils.ellipsize(exs,
@@ -4137,6 +4189,9 @@ public final class NewUi {
 
         /** 提交新任务时复位（探测前调用）。 */
         void resetForProbe() {
+            lastLine = "";
+            lastTick = 0;
+            switchP = 1f;
             for (int i = 0; i < st.length; i++) { st[i] = ST_PROBING; dropWhy[i] = ""; extra[i] = ""; }
             pickedIdx = -1;
             pickedName = "";

@@ -58,12 +58,12 @@ public final class BtEngineV2 implements LineEngine {
         }
         // 选文件：把 1-based 选中索引转成 libtorrent4j 的 priority 数组（0=跳过 1=要）
         final int[] picks = Settings.selectedFiles();
-        final int totalFiles = Settings.selTotalStatic;
+        final int totalFiles = Settings.selectedTotal();
         final int[] prio;
         if (picks != null && totalFiles > 0 && picks.length < totalFiles) {
             prio = new int[totalFiles];
             for (int p : picks) if (p >= 1 && p <= totalFiles) prio[p - 1] = 1;
-            Log.i(TAG, "选文件下载 " + Settings.selIdxStatic + " / " + totalFiles);
+            Log.i(TAG, "选文件下载 " + picks.length + " / " + totalFiles);
         } else {
             prio = null;   // 整包
         }

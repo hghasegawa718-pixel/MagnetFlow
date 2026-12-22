@@ -33,6 +33,9 @@ public final class CilizhaiPurge {
 
     public static int purgeByName(Context ctx, String name) {
         if (ctx == null) return 0;
+        // 29.27：和 SeedrPurge 同样的问题——LiveTask.name 可能是 URL 编码（%20 等）或含扩展名，
+        // 云端文件名可能被截断/空格不同 → 解码后小写双向匹配。
+        name = dec(name);
         List<String> toks = tokens(ctx);
         if (toks.isEmpty()) {
             Log.w(TAG, "cilizhai 号池为空");
@@ -63,8 +66,11 @@ public final class CilizhaiPurge {
                     if (fid <= 0) continue;
                     // 磁力宅云端目录名可能是种子里最大文件名（如“三人娘”），和种子 dn（援助交際白書）对不上；
                     // 云端条目带 btih，用 infohash 也能命中并清掉。
-                    boolean hit = name == null || name.length() < 2
-                            || fn.contains(name) || name.contains(stripExt(fn))
+                    String fnd = dec(fn);
+                    String a = fnd.toLowerCase(java.util.Locale.ROOT).trim();
+                    String b = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT).trim();
+                    boolean hit = b.length() < 2
+                            || (a.length() > 0 && (a.contains(b) || b.contains(a) || b.contains(stripExt(a))))
                             || (wantH != null && wantH.length() == 40
                                 && wantH.equalsIgnoreCase(f.optString("btih", "")));
                     if (!hit) continue;
@@ -79,6 +85,12 @@ public final class CilizhaiPurge {
             }
         }
         return total;
+    }
+
+    private static String dec(String s0) {
+        if (s0 == null || s0.length() == 0) return s0 == null ? "" : s0;
+        try { return java.net.URLDecoder.decode(s0.replace("+", "%2B"), "UTF-8"); }
+        catch (Throwable ignore) { return s0; }
     }
 
     private static String stripExt(String n) {

@@ -48,13 +48,15 @@ public final class BtDownload {
         }, "bt-pick").start();
     }
 
-    private static void doRun(Context ctx, String magnet0, int[] pick, File dir, Listener l) {
+    static void doRun(Context ctx, String magnet0, int[] pick, File dir, Listener l) {
         final String magnet = Trackers.ensure(magnet0);
         Object session = null;
+        final boolean managed = LiveTask.cur() != null && LiveTask.cur().managed;
+        java.util.concurrent.ExecutorService one = null;
         try {
             if (!Net.allowedNow(ctx)) {
                 l.onError("已开启「仅 Wi-Fi 下载」，当前是移动网络");
-                TaskStore.addFailed(ctx, "本地BT", magnet, "仅 Wi-Fi 限制");
+                if (!managed) TaskStore.addFailed(ctx, "本地BT", magnet, "仅 Wi-Fi 限制");
                 LiveTask.finish();
                 return;
             }
@@ -75,7 +77,7 @@ public final class BtDownload {
             } catch (Throwable ignore) { }
             Method hexOf = bc.getMethod("hexOf", String.class);
             String hex = (String) hexOf.invoke(null, magnet);
-            LiveTask.start(magnet.length() > 40 ? magnet.substring(0, 40) + "…" : magnet);
+            if (!managed) LiveTask.start(magnet.length() > 40 ? magnet.substring(0, 40) + "…" : magnet);
             // 部分选择时下载中显示"选了几个文件"，完成列表走真实文件名
             if (pick != null) {
                 int on = 0;
@@ -100,10 +102,19 @@ public final class BtDownload {
             long lastChangeAt = System.currentTimeMillis();
             // status() 是 JNI 调用，handle 还没注册好/磁盘忙时会阻塞（实测 100% 挂起根因）。
             // 每次调用包进带超时的任务，超时按"没拿到状态"处理，绝不永久卡死。
-            final java.util.concurrent.ExecutorService one =
-                    java.util.concurrent.Executors.newSingleThreadExecutor();
+            one = java.util.concurrent.Executors.newSingleThreadExecutor();
             while (true) {
                 Thread.sleep(1000);
+                if (LiveTask.cancelled()) { l.onError("已取消"); LiveTask.finish(); return; }
+                if (LiveTask.pausedNow()) {
+                    control(session, hex, true);
+                    l.onState("已暂停");
+                    while (LiveTask.pausedNow() && !LiveTask.cancelled()) Thread.sleep(250L);
+                    if (LiveTask.cancelled()) { l.onError("已取消"); LiveTask.finish(); return; }
+                    control(session, hex, false);
+                    lastChangeAt = System.currentTimeMillis();
+                    l.onState("下载中");
+                }
                 Object st = null;
                 try {
                     final Method stM = status;
@@ -119,15 +130,10 @@ public final class BtDownload {
                     st = null;   // 超时/异常都当没拿到
                 }
                 if (st == null) {
-                    // addMagnet 成功后 status 应立即返回对象；20 秒连续 null = 会话损坏
-                    // （上次下载卡死没 stop，libtorrent 底层全局 session 被磁盘线程拖死）。
-                    // 停掉当前会话并报错，让 RetryWatch 换线，避免单例污染后续任务。
-                    if (++nullStreak > 20) {
-                        log2f("st null x20 -> reset");
-                        try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
-                        l.onError("BT 会话无响应（20 秒无状态），已重置");
-                        LiveTask.finish();
-                        break;
+                    // 用户要求：BT 不自动中断（中间断掉不算没进展）——status 暂时拿不到
+                    // 只记日志继续等，由用户自己暂停/取消；不再 onError+finish 判死。
+                    if (++nullStreak > 20 && nullStreak % 20 == 0) {
+                        log2f("st null x" + nullStreak + " (keep waiting, no auto-stop)");
                     }
                     continue;
                 }
@@ -139,6 +145,18 @@ public final class BtDownload {
                 } catch (Throwable ignore) { }
                 if (!applied && hasMeta) {
                     applied = true;
+                    lastChangeAt = System.currentTimeMillis();
+                    if (managed && pick != null) {
+                        java.util.List<MagnetPreview.Item> manifest = MagnetPreview.readFiles(session, hex);
+                        java.util.List<String> names = new java.util.ArrayList<>();
+                        java.util.List<Long> sizes = new java.util.ArrayList<>();
+                        for (MagnetPreview.Item item : manifest) {
+                            names.add(new File(item.path).getName());
+                            sizes.add(item.size);
+                        }
+                        pick = new int[manifest.size()];
+                        for (int i : SelectedOutputs.indices(LiveTask.cur().selection, names, sizes)) pick[i] = 1;
+                    }
                     applyPriority(session, hex, pick, l);
                     // 任务名换成真实文件名（下载中卡片/完成记录显示文件名而不是种子名）
                     try {
@@ -157,13 +175,6 @@ public final class BtDownload {
                         if (firstName != null) LiveTask.setName(on > 1 ? on + " 个文件" : firstName);
                     } catch (Throwable ignore) { }
                 }
-                // 状态在推但一直拿不到元数据 = DHT/tracker 慢，给足 300 秒再放弃（原来 180s 对冷门种太短）
-                if (false && !hasMeta && System.currentTimeMillis() - t0 > 300000) {   // 用户决定：BT 不自动判元数据超时，空转让用户自己决定下不下
-                    try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
-                    l.onError("元数据获取超时（检查网络/代理）");
-                    LiveTask.finish();
-                    break;
-                }
                 if (loopN++ % 15 == 0) log2f("loop meta=" + hasMeta + " t=" + (System.currentTimeMillis() - t0));
                 long done = (Long) st.getClass().getMethod("totalDone").invoke(st);
                 long total = (Long) st.getClass().getMethod("total").invoke(st);
@@ -173,9 +184,8 @@ public final class BtDownload {
                 ProgressNotifier.update(ctx, magnet, done, total);
                 l.onProgress(done, total, rate);
                 if (LiveTask.cancelled()) {
-                    TaskStore.addFailed(ctx, "本地BT", "磁力任务", "已取消");
+                    if (!managed) TaskStore.addFailed(ctx, "本地BT", "磁力任务", "已取消");
                     l.onError("已取消");
-                    try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
                     LiveTask.finish();
                     ProgressNotifier.stop(ctx);
                     return;
@@ -187,7 +197,7 @@ public final class BtDownload {
                 // 防误判：total==0 且 done==0 的 0/0 场景 progress() 也是 1.0，
                 //    但 done>0 条件把它排除，任务刚建不会被当成已完成。
                 log2f("loop done=" + done + " total=" + total + " prog=" + prog);
-                if ((total > 0 && done >= total) || (prog >= 1.0f && done > 0)) {
+                if ((pick == null || applied) && ((total > 0 && done >= total) || (prog >= 1.0f && done > 0))) {
                     log2f("FINISH done=" + done + " total=" + total);
                     LiveTask.finish();
                     ProgressNotifier.stop(ctx);
@@ -206,38 +216,45 @@ public final class BtDownload {
                     if (!wanted.isEmpty()) {
                         TaskStore.addFilesByName(ctx, "本地BT", dir, wanted);
                     } else if (pick != null) {
+                        if (managed && LiveTask.cur().selection.partial()) {
+                            l.onError("无法核对选中文件清单");
+                            return;
+                        }
                         TaskStore.addFiles(ctx, "本地BT", dir, t0);
                     } else {
-                        TaskStore.add(ctx, "本地BT", PubMove.moveAll(ctx, dir));
+                        TaskStore.addFiles(ctx, "本地BT", dir, managed ? 0L : t0);
                     }
                     l.onDone(dir);
                     try { bc.getMethod("saveResume").invoke(session); } catch (Throwable ignore) { }
-                    try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
                     return;
                 }
-                // 无进展 watchdog：done 60 秒不动且没到 100% → 停会话报错换线。
+                // 无进展 watchdog：原来 done 60 秒不动就 l.onError("bt 60 秒无进展，换线") 并 break——
+                // 会把已下到 3.x GB、只是暂时没新数据的正常任务误判成死任务（用户明确：BT 不自动判死/换线，
+                // 没速度也让用户自己决定等、暂停或取消；RetryWatch 早已按此约定。这里只记日志，不判死。
                 if (done != lastDone) { lastDone = done; lastChangeAt = System.currentTimeMillis(); }
-                if (System.currentTimeMillis() - lastChangeAt > 60000) {
-                    log2f("stall 60s done=" + done + " total=" + total + " -> reset");
-                    try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
-                    l.onError("bt 60 秒无进展，换线");
-                    LiveTask.finish();
-                    break;
+                if (hasMeta && System.currentTimeMillis() - lastChangeAt > 60000) {
+                    log2f("stall 60s done=" + done + " total=" + total + " (keep waiting, no auto-kill)");
+                    lastChangeAt = System.currentTimeMillis();
                 }
             }
-            try { bc.getMethod("stop").invoke(session); } catch (Throwable ignore) { }
         } catch (Throwable t) {
             Log.w(TAG, "bt " + t);
-            try {
-                Class<?> bcls = Class.forName("com.coretools.magnet.bt.BtSession");
-                bcls.getMethod("stop").invoke(session);
-            } catch (Throwable ignore) { }
             String m = String.valueOf(t.getMessage() == null ? t : t.getMessage());
-            TaskStore.addFailed(ctx, "本地BT", magnet, m);
+            if (!managed) TaskStore.addFailed(ctx, "本地BT", magnet, m);
             LiveTask.finish();
             ProgressNotifier.stop(ctx);
             l.onError(m);
+        } finally {
+            if (one != null) one.shutdownNow();
+            if (session != null) try { session.getClass().getMethod("stop").invoke(session); }
+            catch (Exception ignored) { }
         }
+    }
+
+    private static void control(Object session, String hex, boolean pause) throws Exception {
+        Class<?> type = session.getClass();
+        try { type.getMethod(pause ? "pause" : "resumeTorrent", String.class).invoke(session, hex); }
+        catch (NoSuchMethodException missing) { type.getMethod(pause ? "pause" : "resume").invoke(session); }
     }
 
     /** 反射设置文件优先级：没勾的 IGNORE，勾了的 DEFAULT。 */
@@ -251,7 +268,7 @@ public final class BtDownload {
             Object hash = Class.forName("org.libtorrent4j.Sha1Hash")
                     .getMethod("parseHex", String.class).invoke(null, hex);
             Object handle = find.invoke(sm, hash);
-            if (handle == null) { l.onState("拿到元数据但找不到 handle，按全量下载"); return; }
+            if (handle == null) throw new IllegalStateException("未找到 BT 任务");
 
             Class<?> prioCls = Class.forName("org.libtorrent4j.Priority");
             Object ignore = Enum.valueOf((Class<Enum>) prioCls, "IGNORE");
@@ -262,13 +279,13 @@ public final class BtDownload {
             for (Method m : handle.getClass().getMethods()) {
                 if (m.getName().equals("prioritizeFiles") && m.getParameterTypes().length == 1) { pf = m; break; }
             }
-            if (pf == null) { l.onState("当前内核不支持文件选择，按全量下载"); return; }
+            if (pf == null) throw new IllegalStateException("当前内核不支持文件选择");
             pf.invoke(handle, arr);
             l.onState("已按选择设置文件优先级");
             Log.i(TAG, "priorities applied n=" + pick.length);
         } catch (Throwable t) {
             Log.w(TAG, "priority " + t);
-            l.onState("设置文件优先级失败，按全量下载");
+            throw new IllegalStateException("文件选择失败，已停止整包下载", t);
         }
     }
 

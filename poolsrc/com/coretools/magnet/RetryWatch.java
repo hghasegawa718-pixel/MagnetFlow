@@ -160,14 +160,7 @@ public final class RetryWatch {
                             done(key);
                             return;
                         }
-                        // done 已到 total 但引擎不再回调 onProgress → 100% 收尾那条捷径永远不会跑
-                        if (LiveTask.running && LiveTask.total > 0L && LiveTask.done >= LiveTask.total) {
-                            Log.i(TAG, "done>=total, force finish");
-                            try { RetryPlan.noteSuccess(); } catch (Throwable ignore) { }
-                            try { LiveTask.finish(); } catch (Throwable ignore) { }
-                            done(key);
-                            return;
-                        }
+                        // A completed progress counter is not a successful publication.
                         // 分片睡眠：tick 可能是 10~60 秒，一次睡完的话用户点取消
                         // 要等满 tick 才响应 —— 表现就是「点了取消没反应，过一会儿才停」。
                         // 切成 500ms 片，最多半秒就能感知取消/成功。

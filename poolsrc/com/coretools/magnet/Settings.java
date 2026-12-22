@@ -41,7 +41,14 @@ public final class Settings {
     public static volatile int selTotalStatic = 0;
 
     /** 用户勾选的离线文件序号（从 1 开始，逗号分隔；空=全部）。 */
-    public static String selectedIdx(Context c) { return sp(c).getString("sel_idx", ""); }
+    private static TaskSelection bound() {
+        LiveTask.Run r = LiveTask.cur();
+        return r == null ? null : r.selection;
+    }
+    public static String selectedIdx(Context c) {
+        TaskSelection s = bound();
+        return s != null ? s.csv : (c == null ? selIdxStatic : sp(c).getString("sel_idx", ""));
+    }
     public static void setSelectedIdx(Context c, String v) {
         selIdxStatic = v == null ? "" : v;
         sp(c).edit().putString("sel_idx", selIdxStatic).apply();
@@ -52,6 +59,8 @@ public final class Settings {
     public static volatile String selNamesStatic = "";
 
     public static String selectedNames(Context c) {
+        TaskSelection s = bound();
+        if (s != null) return s.names;
         if (c == null) return selNamesStatic;
         String v = sp(c).getString("sel_names", "");
         if (v != null && v.length() > 0) selNamesStatic = v;
@@ -65,6 +74,8 @@ public final class Settings {
 
     /** 预览时种子内文件总数（0=未知）；进程重启后从持久化读回。 */
     public static int selectedTotal() {
+        TaskSelection s = bound();
+        if (s != null) return s.total;
         if (selTotalStatic == 0 && LiveTask.appCtx != null) {
             try { selTotalStatic = sp(LiveTask.appCtx).getInt("sel_total", 0); } catch (Throwable ignore) { }
         }
@@ -78,6 +89,8 @@ public final class Settings {
 
     /** 解析选中文件序号（1-based，升序）。null=整包（未选或全选）。 */
     public static int[] selectedFiles() {
+        TaskSelection snapshot = bound();
+        if (snapshot != null) return snapshot.files();
         String s = selIdxStatic == null ? "" : selIdxStatic.trim();
         // 进程重启后 static 是空的，从持久化读回（host 侧改 cfg.xml 也能生效）
         if (s.length() == 0 && LiveTask.appCtx != null) {
@@ -103,6 +116,8 @@ public final class Settings {
     /** 用户是否勾选了"部分文件"（非整包）。 */
     /** 用户选中文件的总大小（selectedNames 每行 "name\tsize" 求和）；0=未知/没选部分文件。 */
     public static long selectedBytes() {
+        TaskSelection snapshot = bound();
+        if (snapshot != null) return snapshot.bytes();
         try {
             String sn = selNamesStatic;
             if (sn == null || sn.length() == 0) return 0;
@@ -118,6 +133,8 @@ public final class Settings {
     }
 
     public static boolean partialPick() {
+        TaskSelection snapshot = bound();
+        if (snapshot != null) return snapshot.partial();
         if (LiveTask.appCtx != null && selTotalStatic == 0) {
             selTotalStatic = sp(LiveTask.appCtx).getInt("sel_total", 0);
         }
@@ -129,7 +146,7 @@ public final class Settings {
     public static String sanitizeSeg(String n) {
         if (n == null) return "file";
         String s = n.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        return s.length() == 0 ? "file" : s;
+        return s.isEmpty() || s.equals(".") || s.equals("..") ? "file" : s;
     }
 
     /** 把种子内相对路径（如 "Movie/Subs/en.srt"）落到 dir 下，保留目录层级。 */

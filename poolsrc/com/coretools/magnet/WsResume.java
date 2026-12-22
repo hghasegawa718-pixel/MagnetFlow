@@ -187,6 +187,13 @@ public final class WsResume {
         return download(url, file, 0L, 1, l, proxy);
     }
 
+    /** 29.24：onStart 的 name 原来传的是 url → 卡片标题变成整条直链；改成文件名，并把 %20 等解码。 */
+    private static String decName(String nm) {
+        if (nm == null || nm.length() == 0) return nm == null ? "" : nm;
+        try { return java.net.URLDecoder.decode(nm.replace("+", "%2B"), "UTF-8"); }
+        catch (Throwable ignore) { return nm; }
+    }
+
     /** 直链 HTTP 用：threads 段（IDM+ 式），每段 Range + 续传 */
     public static boolean download(String url, File file, long size, int threads,
                                    DownloadListener l, Proxy proxy) {
@@ -255,7 +262,7 @@ public final class WsResume {
             save(st, sf);
         }
 
-        l.onStart(url, file, st.total);
+        l.onStart(decName(file.getName()), file, st.total);
         android.util.Log.i("WsResume", "start total=" + st.total + " segs=" + st.start.length + " pos0=" + (st.pos.length > 0 ? st.pos[0] : -1));
 
         try {
@@ -343,7 +350,7 @@ public final class WsResume {
             int code = c.getResponseCode();
             if (code != 200) { l.onError("HTTP " + code); return false; }
             long total = (long) c.getContentLength();
-            l.onStart(url, file, total);
+            l.onStart(decName(file.getName()), file, total);
             raf = new RandomAccessFile(file, "rw");
             raf.setLength(0);
             in = c.getInputStream();

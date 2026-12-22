@@ -271,15 +271,17 @@ public final class XunleiEngine implements LineEngine {
             l.onError("xunlei init 失败 code=" + lastInit);
             return false;
         }
-        long taskId = -1;
+        long taskId = -1, taskId2 = -1;
+        XLLoader loader = null;
         String torrentName;
         try {
-            XLLoader loader = loaderCtx != null ? loaderCtx : new XLLoader();
+            loader = loaderCtx != null ? loaderCtx : new XLLoader();
             GetTaskId id = new GetTaskId();
             dir.mkdirs();
             // createBtMagnetTask(magnet, savePath, ?, GetTaskId)
             // 第三个参数是 mFileName（下载后的文件名，不是目录名）
-            String fn = LiveTask.name;
+            LiveTask.Run owner = LiveTask.cur();
+            String fn = owner == null ? LiveTask.name : ".metadata.torrent";
             if (fn == null || fn.length() < 2) fn = "xunlei_task";
             torrentName = fn;
             Log.i(TAG, "createBtMagnetTask magnet=" + magnet.substring(0, Math.min(60, magnet.length()))
@@ -312,8 +314,6 @@ public final class XunleiEngine implements LineEngine {
             int idle = 0;
             while (true) {
                 if (LiveTask.cancelled()) {
-                    loader.stopTask(taskId);
-                    loader.releaseTask(taskId);
                     l.onError("已取消");
                     return false;
                 }
@@ -345,6 +345,7 @@ public final class XunleiEngine implements LineEngine {
                 Thread.sleep(1500);
             }
             loader.releaseTask(taskId);
+            taskId = -1;
 
             File tor = new File(dir, torrentName);
             // status==2 刚到时 .torrent 可能还没落盘（实测死种/慢种直接就报没产出）：
@@ -365,7 +366,7 @@ public final class XunleiEngine implements LineEngine {
             int r2 = loader.createBtTask(tor.getAbsolutePath(), dir.getAbsolutePath(), 144, 0, 0, id2);
             Log.i(TAG, "createBtTask -> " + r2);
             if (r2 != 0 && r2 != 0x2328) { l.onError("createBtTask code=" + r2); return false; }
-            long taskId2 = id2.getTaskId();
+            taskId2 = id2.getTaskId();
             Log.i(TAG, "bt taskId=" + taskId2);
             if (taskId2 <= 0) { l.onError("bt taskId 无效"); return false; }
 
@@ -373,7 +374,23 @@ public final class XunleiEngine implements LineEngine {
             // （官方桩没暴露，so 里有 JNI 符号，反射调）。BT 任务默认全选，
             // 把没勾中的索引全部 deselect 即可只下选中文件。
             int[] picks = Settings.selectedFiles();
-            int totalFiles = Settings.selTotalStatic;
+            int totalFiles = Settings.selectedTotal();
+            if (owner != null && owner.selection != null && owner.selection.partial()) {
+                TorrentFile.Info parsed;
+                try (java.io.FileInputStream in = new java.io.FileInputStream(tor)) {
+                    parsed = TorrentFile.parse(TorrentFile.readAll(in));
+                }
+                java.util.List<String> paths = new java.util.ArrayList<>();
+                java.util.List<Long> sizes = new java.util.ArrayList<>();
+                for (TorrentFile.Entry entry : parsed.files) {
+                    paths.add(new File(entry.path).getName());
+                    sizes.add(entry.size);
+                }
+                java.util.List<Integer> mapped = com.coretools.magnet.SelectedOutputs.indices(owner.selection, paths, sizes);
+                totalFiles = paths.size();
+                picks = new int[mapped.size()];
+                for (int i = 0; i < picks.length; i++) picks[i] = mapped.get(i) + 1;
+            }
             boolean partial = picks != null && totalFiles > 0 && picks.length < totalFiles;
             if (partial) {
                 java.util.Set<Integer> want = new java.util.HashSet<Integer>();
@@ -388,11 +405,13 @@ public final class XunleiEngine implements LineEngine {
                     java.lang.reflect.Method desel =
                             XLLoader.class.getMethod("deselectBtSubTask", long.class, bix);
                     Object code = desel.invoke(loader, taskId2, b);
+                    if (code instanceof Number && ((Number) code).intValue() != 0 && ((Number) code).intValue() != 0x2328)
+                        throw new IllegalStateException("文件选择未生效");
                     Log.i(TAG, "deselectBtSubTask -> " + code
                             + " 反选 " + notPicked.length + "/" + totalFiles + " 个文件");
                 } catch (Throwable t) {
                     Log.w(TAG, "deselectBtSubTask 不可用 " + t);
-                    l.onError("迅雷文件过滤失败: " + t);
+                    l.onError("迅雷文件过滤失败: " + t.getClass().getSimpleName());
                     return false;
                 }
                 // 显示名：单文件=该文件名，多文件=N 个文件（tor 是刚解析出来的种子）
@@ -417,7 +436,7 @@ public final class XunleiEngine implements LineEngine {
             XLTaskInfo info2 = new XLTaskInfo();
             long last2 = -1; int idle2 = 0; long lastT2 = 0, lastB2 = 0;
             while (true) {
-                if (LiveTask.cancelled()) { loader.stopTask(taskId2); loader.releaseTask(taskId2); l.onError("已取消"); return false; }
+                if (LiveTask.cancelled()) { l.onError("已取消"); return false; }
                 int q2 = loader.getTaskInfo(taskId2, 0, info2);
                 long d2 = info2.mDownloadSize, t2 = info2.mFileSize;
                 int s2 = info2.mTaskStatus;
@@ -437,6 +456,7 @@ public final class XunleiEngine implements LineEngine {
                 Thread.sleep(1500);
             }
             loader.releaseTask(taskId2);
+            taskId2 = -1;
             // 找下载出来的真实文件：优先按任务 mFileName 精确匹配（dir 里可能残留
             // 旧任务的 uuid 占位大文件，findBiggest 会被它们骗走）。
             // mFileName 是运行时类字段（编译桩没有），反射读。
@@ -447,18 +467,31 @@ public final class XunleiEngine implements LineEngine {
             } catch (Throwable ignore) { }
             File real = findByName(dir, mfn);
             if (real == null) real = findBiggest(dir);
-            Log.i(TAG, "onDone real=" + real.getAbsolutePath() + " size=" + real.length());
+            if (real == null) { l.onError("没有找到下载产物"); return false; }
             // 回写真实吞吐到 RouteStats：让选路的 histBps 用真实数据，
             // 而不是手塞的假样本。bt/xunlei 这类直连线路的唯一速度证据就是这里。
             long el = System.currentTimeMillis() - tStart;
             long doneBytes = real.length();
+            if (owner != null && owner.selection != null && !owner.selection.names.isEmpty()) {
+                java.util.Set<String> selected = new java.util.HashSet<>();
+                for (String entry : owner.selection.names.split("\n")) {
+                    int tab = entry.lastIndexOf('\t');
+                    if (tab <= 0 || !selected.add(entry.substring(0, tab))) {
+                        l.onError("文件名不唯一，无法确认下载结果");
+                        return false;
+                    }
+                }
+                com.coretools.magnet.TaskStore.addFilesByName(ctx, "xunlei", dir, selected);
+                l.onDone(dir, owner.selection.bytes());
+                return true;
+            }
             if (partial && picks.length > 1) {
                 // 多文件：交目录递归入库，字节数按选中文件总和
                 doneBytes = dirSize(dir);
                 el = Math.max(1, el);
                 long bps = doneBytes * 1000L / el;
                 try {
-                    com.coretools.magnet.RouteStats.record(ctx, "xunlei", bps, el, true);
+                    com.coretools.magnet.RouteStats.record(ctx, "xunlei", doneBytes, el, true);
                 } catch (Throwable ignore) { }
                 try {
                     com.coretools.magnet.TaskStore.addFiles(ctx, "xunlei", dir, tStart);
@@ -469,7 +502,7 @@ public final class XunleiEngine implements LineEngine {
             if (el > 500 && real.length() > 0) {
                 long bps = real.length() * 1000L / el;
                 try {
-                    com.coretools.magnet.RouteStats.record(ctx, "xunlei", bps, el, true);
+                    com.coretools.magnet.RouteStats.record(ctx, "xunlei", real.length(), el, true);
                     Log.i(TAG, "record xunlei bps=" + bps + " elapsed=" + el);
                 } catch (Throwable t2) { Log.w(TAG, "record " + t2); }
             }
@@ -479,6 +512,12 @@ public final class XunleiEngine implements LineEngine {
             Log.w(TAG, "download " + t);
             l.onError("xunlei 异常 " + t);
             return false;
+        } finally {
+            if (loader != null) for (long id : new long[]{taskId, taskId2}) {
+                if (id <= 0) continue;
+                try { loader.stopTask(id); } catch (Exception ignored) { }
+                try { loader.releaseTask(id); } catch (Exception ignored) { }
+            }
         }
     }
 
@@ -501,8 +540,7 @@ public final class XunleiEngine implements LineEngine {
             XLLoader loader = loaderCtx != null ? loaderCtx : new XLLoader();
             File dir = new File(ctx.getCacheDir(), "xparse");
             if (!dir.exists()) dir.mkdirs();
-            for (File old : dir.listFiles()) old.delete();   // 清上一轮的解析残留
-            String fn = "xp" + System.currentTimeMillis();
+            String fn = "xp" + java.util.UUID.randomUUID();
             GetTaskId id = new GetTaskId();
             int r = loader.createBtMagnetTask(magnet, dir.getAbsolutePath(), fn, id);
             if (r != 0 && r != 0x2328) {

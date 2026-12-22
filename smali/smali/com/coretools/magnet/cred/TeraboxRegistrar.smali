@@ -2409,7 +2409,7 @@
 .end method
 
 .method public register()Ljava/util/Map;
-    .locals 25
+    .locals 27
     .annotation system Ldalvik/annotation/Signature;
         value = {
             "()",
@@ -2483,6 +2483,14 @@
 
     .line 128
     invoke-virtual {v11, v3, v7}, Lcom/coretools/magnet/cred/WebRegistrarHost;->clearCookie(Ljava/lang/String;Ljava/lang/String;)V
+
+    # 29.23: 只清 ndus 不够——百度设备 cookie（BAIDUID/BIDUPSID 等）还在时，
+    # sendcode 返回 code=24 "today register suc before"（设备/浏览器今日已注册）。
+    # 报告成功流程每次用全新 Chromium context（空 cookie）；这里同样清空 WebView 全部 cookie 再加载首页重新取 pcftoken/jsToken。
+    invoke-static {}, Landroid/webkit/CookieManager;->getInstance()Landroid/webkit/CookieManager;
+    move-result-object v25
+    const/16 v26, 0x0
+    invoke-virtual/range {v25 .. v26}, Landroid/webkit/CookieManager;->removeAllCookies(Landroid/webkit/ValueCallback;)V
 
     .line 129
     invoke-virtual {v11, v3}, Lcom/coretools/magnet/cred/WebRegistrarHost;->loadUrl(Ljava/lang/String;)Z

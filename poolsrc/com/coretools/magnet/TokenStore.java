@@ -89,6 +89,12 @@ public final class TokenStore {
 
     public static synchronized void save(Context ctx, String line, String email,
                                          String accessToken, String refreshToken) {
+        save(ctx, line, email, accessToken, refreshToken, null);
+    }
+
+    /** 带 password 的保存：新号追加时必须把密码一起落盘，否则池文件里的号无法重登（revive 依赖 password）。 */
+    public static synchronized void save(Context ctx, String line, String email,
+                                         String accessToken, String refreshToken, String pwd) {
         if (email == null || email.length() < 5) return;
         try {
             File dir = new File(ctx.getFilesDir(), "accounts");
@@ -118,6 +124,7 @@ public final class TokenStore {
                 o.put("email", email);
                 if (accessToken != null) o.put("access_token", accessToken);
                 if (refreshToken != null) o.put("refresh_token", refreshToken);
+                if (pwd != null && pwd.length() >= 6) o.put("password", pwd);
                 o.put("source", "TokenStore");
                 rows.add(o.toString());
             }

@@ -22,15 +22,17 @@ import java.util.List;
 public final class HttpAbort {
 
     private static final String TAG = "CoreTools";
-    private static final List<HttpURLConnection> LIVE =
-            Collections.synchronizedList(new ArrayList<HttpURLConnection>());
+    private static final java.util.Map<HttpURLConnection, LiveTask.Run> LIVE =
+            Collections.synchronizedMap(new java.util.IdentityHashMap<HttpURLConnection, LiveTask.Run>());
 
     private HttpAbort() {
     }
 
     public static void register(HttpURLConnection c) {
         if (c == null) return;
-        LIVE.add(c);
+        LiveTask.Run owner = LiveTask.cur();
+        LIVE.put(c, owner);
+        if (owner != null && (owner.cancel || owner.finished)) unregister(c);
     }
 
     public static void unregister(HttpURLConnection c) {
@@ -45,31 +47,22 @@ public final class HttpAbort {
         }
     }
 
-    /** 关掉所有在用连接，让阻塞的 read 立刻抛异常。 */
+    /** 兼容旧调用：只中止调用者名下的连接，未绑定时只处理旧服务。 */
     public static void abortAll() {
-        int n;
-        try {
-            n = LIVE.size();
-        } catch (Throwable t) {
-            return;
-        }
-        if (n == 0) return;
-        List<HttpURLConnection> copy;
-        try {
-            copy = new ArrayList<HttpURLConnection>(LIVE);
-        } catch (Throwable t) {
-            return;
-        }
-        for (int i = 0; i < copy.size(); i++) {
-            try {
-                copy.get(i).disconnect();
-            } catch (Throwable ignore) {
+        abort(LiveTask.cur());
+    }
+
+    static void abort(LiveTask.Run owner) {
+        List<HttpURLConnection> copy = new ArrayList<>();
+        synchronized (LIVE) {
+            java.util.Iterator<java.util.Map.Entry<HttpURLConnection, LiveTask.Run>> it = LIVE.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<HttpURLConnection, LiveTask.Run> entry = it.next();
+                if (entry.getValue() == owner) { copy.add(entry.getKey()); it.remove(); }
             }
         }
-        try {
-            LIVE.clear();
-        } catch (Throwable ignore) {
-        }
+        for (HttpURLConnection c : copy) try { c.disconnect(); } catch (Exception ignored) { }
+        if (copy.isEmpty()) return;
         Log.i(TAG, "[httpabort] 已断开 " + copy.size() + " 个连接");
     }
 }

@@ -86,7 +86,7 @@ public final class CilizhaiV1 {
                               com.coretools.magnet.engine.DownloadListener listener) {
         try {
             // 旧任务的线程还在跑时，别让它把新任务的 LiveTask.name/total 覆盖掉（跨任务污染）
-            String curMag = LiveTask.sMagnet;
+            String curMag = LiveTask.g_sMagnet();
             if (curMag != null && curMag.length() > 0 && magnet != null && !curMag.equals(magnet)) {
                 SubmitLog.log("cilizhai run: stale task -> abort (" + SubmitLog.shortOf(magnet) + ")");
                 return false;
@@ -96,10 +96,6 @@ public final class CilizhaiV1 {
             SubmitLog.log("cilizhai run enter");
             String token = pickToken(engine);
             SubmitLog.log("cilizhai token len=" + (token == null ? -1 : token.length()));
-            // 打印实际使用的账号指纹，方便确认免费号是否真的在跑
-            if (token != null && token.length() >= 8) {
-                Log.i(TAG, "[cilizhai-v1] 使用账号 " + token.substring(0, 8) + "…");
-            }
             if (token == null) {
                 Log.w(TAG, "[cilizhai-v1] 号池里没有 token");
                 SubmitLog.log("cilizhai no token -> fail");
@@ -111,6 +107,26 @@ public final class CilizhaiV1 {
                 SubmitLog.log("cilizhai parse btih fail");
                 return false;
             }
+            // 29.36：ParallelCloud 传进来的 target 是目录（downloads/<id>/cilizhai），
+            // 而 CilizhaiV1 把它当文件写 → FileNotFoundException EISDIR（第 21 轮实测：
+            // picked=cilizhai 800,871 后 20 秒因 EISDIR 0 字节，TaskRunner 换到 pikpak）。
+            if (target != null && target.isDirectory()) {
+                String nm0 = "";
+                try {
+                    int di = magnet.indexOf("dn=");
+                    if (di >= 0) {
+                        nm0 = magnet.substring(di + 3);
+                        int amp = nm0.indexOf('&');
+                        if (amp >= 0) nm0 = nm0.substring(0, amp);
+                        nm0 = java.net.URLDecoder.decode(nm0.replace("+", "%2B"), "UTF-8");
+                    }
+                } catch (Throwable ignore) { }
+                nm0 = nm0.replace('/', '_').replace('\\', '_').trim();
+                if (nm0.length() == 0) nm0 = btih + ".mp4";
+                target = new File(target, nm0);
+                Log.i(TAG, "[cilizhai-v1] target 是目录 → 改用文件 " + target.getPath());
+            }
+
             if (isLowResSeed(btih)) {
                 SubmitLog.log("cilizhai skip: 已知磁力宅只给低清版，直接换线 ("
                         + SubmitLog.shortOf(btih) + ")");
@@ -515,7 +531,7 @@ public final class CilizhaiV1 {
                 Log.w(TAG, "[cilizhai-v1] 该资源无子文件列表（单文件），回退单文件路径");
                 return 0;
             }
-            Log.i(TAG, "[cilizhai-v1] 子文件 " + files.length() + " 个，选中 " + Settings.selIdxStatic);
+            Log.i(TAG, "[cilizhai-v1] 子文件 " + files.length() + " 个");
             // 3. 逐个下载选中文件：先按“文件名”匹配（云端目录顺序和预览列表顺序不一致，
             //    按序号会选错文件），匹配不上再退回按序号
             java.util.List<JSONObject> chosen = new java.util.ArrayList<JSONObject>();
@@ -568,7 +584,7 @@ public final class CilizhaiV1 {
             long totalAll = 0;
             for (JSONObject f : chosen) totalAll += f.optLong("filesize", f.optLong("size", 0));
             final long totalAllF = totalAll;
-            listener.onStart("cilizhai", chosen.size() > 1 ? dir : target, totalAllF);
+            listener.onStart((chosen.size() > 1 ? dir : target).getName(), chosen.size() > 1 ? dir : target, totalAllF);
             long doneAll = 0;
             for (int i = 0; i < chosen.size(); i++) {
                 JSONObject f = chosen.get(i);
@@ -1696,6 +1712,14 @@ public final class CilizhaiV1 {
         if (btih != null && btih.length() == 40 && url != null && url.length() > 20) {
             probeBtih = btih; probeUrl = url; probeAt = System.currentTimeMillis();
         }
+    }
+
+    /** 29.30：试提交测完会 purgeFid，但 rememberProbe 还留着那条直链 → 下载阶段复用死链必失败换线。
+     *  清 fid 的同时把 probeUrl 清掉。 */
+    public static void clearProbe(String btih) {
+        try {
+            if (btih == null || btih.equalsIgnoreCase(probeBtih)) { probeUrl = null; probeBtih = null; }
+        } catch (Throwable ignore) { }
     }
 
     private static String takeProbed(String btih) {

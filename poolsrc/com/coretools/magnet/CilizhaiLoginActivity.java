@@ -395,6 +395,17 @@ public final class CilizhaiLoginActivity extends Activity {
                     for (String r : rows) fo.write((r + "\n").getBytes("UTF-8"));
                     fo.flush();
                     fo.close();
+                    // ★ 双写 accounts/cilizhai_token.txt：下载/探测链
+                    //   （MagnetRouter.engineOf → CredentialLoader.loadPool）只读这个 txt，
+                    //   只写 jsonl 会出现「账号页显示已保存、选路/下载却报无 token 不给下」。
+                    //   txt 存最新 token（覆盖），jsonl 保留历史列表。
+                    try {
+                        File txt = new File(f, "cilizhai_token.txt");
+                        FileOutputStream to = new FileOutputStream(txt, false);
+                        to.write(token.getBytes("UTF-8"));
+                        to.flush();
+                        to.close();
+                    } catch (Throwable t) { Log.w(TAG, "txt save " + t); }
                     // 关键：保存后立刻重跑体检，否则 poolstatus.json 还是旧值，界面显示 0/1。
                     try {
                         com.coretools.magnet.PoolMaint.runAll(

@@ -4,6 +4,9 @@ import com.coretools.magnet.engine.DownloadListener;
 import com.coretools.magnet.engine.SocketDownloader;
 import com.coretools.magnet.engine.LineEngine;
 import com.coretools.magnet.engine.RouteEngine;
+import com.coretools.magnet.LiveTask;
+import com.coretools.magnet.TaskSelection;
+import com.coretools.magnet.SelectedOutputs;
 import com.coretools.magnet.model.LineProbe;
 
 import org.json.JSONArray;
@@ -348,16 +351,10 @@ public class TeraboxEngine implements LineEngine {
                 l.onError("TeraBox 离线未产出可下载文件");
                 return false;
             }
-            // 主文件 = 最大文件
-            Collections.sort(files, new Comparator<TbFile>() {
-                @Override
-                public int compare(TbFile a, TbFile b) {
-                    if (a.size != b.size) {
-                        return a.size > b.size ? -1 : 1;
-                    }
-                    return 0;
-                }
-            });
+            if (LiveTask.cur() != null && LiveTask.cur().selection != null) {
+                return downloadSelection(files, target, l);
+            }
+            Collections.sort(files, (a, b) -> Long.compare(b.size, a.size));
             TbFile main = files.get(0);
             if (isEmpty(main.dlink)) {
                 l.onError("TeraBox 直链为空");
@@ -460,6 +457,45 @@ public class TeraboxEngine implements LineEngine {
         return out;
     }
 
+    private boolean downloadSelection(List<TbFile> files, File dir, final DownloadListener listener) throws Exception {
+        List<String> names = new ArrayList<>();
+        List<Long> sizes = new ArrayList<>();
+        for (TbFile file : files) { names.add(basename(file.path)); sizes.add((long) file.size); }
+        List<Integer> selected = SelectedOutputs.indices(LiveTask.cur().selection, names, sizes);
+        long sum = 0;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i : selected) {
+            String name = names.get(i);
+            if (isEmpty(name) || !name.equals(com.coretools.magnet.Settings.sanitizeSeg(name))
+                    || !seen.add(name.toLowerCase(Locale.ROOT)) || sizes.get(i) <= 0 || isEmpty(files.get(i).dlink))
+                throw new IllegalArgumentException("文件名冲突或文件未就绪");
+            sum += sizes.get(i);
+        }
+        final long total = sum;
+        listener.onStart(selected.size() == 1 ? names.get(selected.get(0)) : selected.size() + " 个文件", dir, total);
+        long completed = 0;
+        for (int i : selected) {
+            LiveTask.gate();
+            final long base = completed;
+            File file = new File(dir, names.get(i));
+            if (!file.getCanonicalFile().getParentFile().equals(dir.getCanonicalFile()))
+                throw new IllegalArgumentException("下载路径无效");
+            boolean ok = new SocketDownloader(proxy).download(files.get(i).dlink, file, sizes.get(i),
+                    SocketDownloader.DEFAULT_THREADS, new DownloadListener() {
+                        public void onStart(String n, File f, long bytes) { }
+                        public void onProgress(long bytes, long ignored, double rate) { listener.onProgress(base + bytes, total, rate); }
+                        public void onDone(File f, long bytes) { }
+                        public void onError(String reason) { listener.onError(reason); }
+                    });
+            if (!ok || !file.isFile() || file.length() != sizes.get(i)) { listener.onError("文件传输不完整"); return false; }
+            completed += file.length();
+        }
+        LiveTask.gate();
+        for (int i : selected) com.coretools.magnet.TaskStore.addFile(LiveTask.appCtx, "terabox", new File(dir, names.get(i)));
+        listener.onDone(dir, completed);
+        return true;
+    }
+
     private List<TbFile> resolve(String magnet) {
         List<TbFile> out = new ArrayList<TbFile>();
 
@@ -473,6 +509,8 @@ public class TeraboxEngine implements LineEngine {
                 : ("HTTP=" + mi.code + " body=" + (mi.body == null ? "" : mi.body.substring(0, Math.min(300, mi.body.length()))))));
 
         List<String> wanted = new ArrayList<String>();
+        List<Long> sizes = new ArrayList<>();
+        List<Integer> originalIndices = new ArrayList<>();
         if (mi != null && mi.code == 200) {
             try {
                 JSONArray arr = new JSONObject(mi.body).optJSONArray("magnet_info");
@@ -486,6 +524,8 @@ public class TeraboxEngine implements LineEngine {
                         String base = basename(fn);
                         if (base.length() > 0) {
                             wanted.add(base);
+                            sizes.add(f.optLong("file_size", f.optLong("size", 0)));
+                            originalIndices.add(i + 1);
                         }
                     }
                 }
@@ -496,16 +536,26 @@ public class TeraboxEngine implements LineEngine {
             return out;
         }
 
+        TaskSelection selection = LiveTask.cur() == null ? null : LiveTask.cur().selection;
+        StringBuilder mapped = new StringBuilder();
+        if (selection != null) {
+            List<String> chosen = new ArrayList<>();
+            for (int i : SelectedOutputs.indices(selection, wanted, sizes)) {
+                if (mapped.length() > 0) mapped.append(',');
+                mapped.append(originalIndices.get(i));
+                chosen.add(wanted.get(i));
+            }
+            wanted = chosen;
+        }
         // ---- 2) 先看网盘是否已落盘（find_matches 预检查，权威判据=文件真实存在）----
         List<TbFile> matches = findMatches(wanted);
 
-        if (matches.isEmpty()) {
+        if (matches.size() < wanted.size()) {
             // ---- 3) selected_idx（用户在「预览文件」里勾选的优先，空=全选）----
-            String userPick = com.coretools.magnet.Settings.selIdxStatic;
+            String userPick = selection == null ? com.coretools.magnet.Settings.selectedIdx(LiveTask.appCtx) : mapped.toString();
             String selectedIdx;
             if (!isEmpty(userPick)) {
                 selectedIdx = userPick;
-                com.coretools.magnet.Settings.selIdxStatic = "";   // 一次性消费
             } else {
                 StringBuilder sb = new StringBuilder();
                 for (int i = 0; i < wanted.size(); i++) {
@@ -536,7 +586,7 @@ public class TeraboxEngine implements LineEngine {
             long deadline = tStart
                     + (SHORT_TIMEOUT_MS > 0 ? SHORT_TIMEOUT_MS : POLL_TIMEOUT_MS);
             String lastStatus = "";
-            while (System.currentTimeMillis() < deadline && matches.isEmpty()) {
+            while (System.currentTimeMillis() < deadline && matches.size() < wanted.size()) {
                 // 取消后必须立刻跳出：原先这里完全不看取消标志，
                 // 用户点取消要一直转到 POLL_TIMEOUT_MS 才停，
                 // 表现就是卡片卡在「准备中 · terabox」取消不掉。
@@ -574,6 +624,7 @@ public class TeraboxEngine implements LineEngine {
             }
         }
 
+        if (selection != null && matches.size() < wanted.size()) return out;
         // ---- 5.5) 一拿到匹配文件就把真名推给界面，别等下载开始 ----
         if (!matches.isEmpty()) {
             TbFile best = matches.get(0);

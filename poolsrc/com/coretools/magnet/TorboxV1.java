@@ -174,7 +174,7 @@ public final class TorboxV1 {
             long totalAll = 0;
             for (JSONObject f : chosen) totalAll += f.optLong("size", 0);
             final long totalAllF = totalAll;
-            if (listener != null) listener.onStart("torbox", dir, totalAllF);
+            if (listener != null) listener.onStart(dir.getName(), dir, totalAllF);
             final long[] doneAll = {0L};
             for (int i = 0; i < chosen.size(); i++) {
                 final JSONObject f = chosen.get(i);
@@ -275,6 +275,30 @@ public final class TorboxV1 {
 
     private static List<String> allTokens(Object engine) {
         java.util.List<String> out = new java.util.ArrayList<String>();
+        // 29.30：试提交遇到 BAD_TOKEN 会 refresh 并写回 accounts/torbox_accounts.jsonl，
+        // 但 engine.credPool 是任务开始时加载的旧快照 → 下载阶段仍拿旧 token 全 401。
+        // 这里先读文件最新 token，再并 engine 的池子。
+        try {
+            android.content.Context c0 = com.coretools.magnet.LiveTask.appCtx;
+            if (c0 != null) {
+                java.io.File f0 = new java.io.File(new java.io.File(c0.getFilesDir(), "accounts"),
+                        "torbox_accounts.jsonl");
+                if (f0.exists()) {
+                    java.io.BufferedReader br0 = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(new java.io.FileInputStream(f0), "UTF-8"));
+                    String ln0;
+                    while ((ln0 = br0.readLine()) != null) {
+                        ln0 = ln0.trim();
+                        if (!ln0.startsWith("{")) continue;
+                        try {
+                            String t0 = new org.json.JSONObject(ln0).optString("access_token", "");
+                            if (t0.length() > 40 && !out.contains(t0)) out.add(t0);
+                        } catch (Throwable ignore) { }
+                    }
+                    br0.close();
+                }
+            }
+        } catch (Throwable ignore) { }
         try {
             java.lang.reflect.Field f = engine.getClass().getDeclaredField("credPool");
             f.setAccessible(true);
@@ -388,6 +412,11 @@ public final class TorboxV1 {
                         long sz = data.optLong("size", 0);
                         Log.i(TAG, "[torbox-v1] poll state=" + state
                                 + " progress=" + progress + " size=" + sz);
+                        // 转存期间把云端状态透给任务卡：用户看到“准备中”会以为卡死，
+                        // 实际是 torbox 云端在转存冷种（metaDL/checking/downloading）。
+                        try {
+                            LiveTask.s_stage("torbox 云端转存中 · " + state);
+                        } catch (Throwable ignore) { }
                         // picked 后长期 stalled(no seeds) 时原逻辑会等满 10 分钟，用户看到“卡死”。
                         // 连续 12 次（约 60s）无做种就明确失败，让 RetryPlan/失败卡继续处理。
                         if ("checking".equalsIgnoreCase(state)) {

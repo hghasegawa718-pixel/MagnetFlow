@@ -1,84 +1,117 @@
 package com.coretools.magnet;
 
 import android.content.Context;
+import com.coretools.magnet.engine.DownloadListener;
+import com.coretools.magnet.engine.LineEngine;
 import java.io.File;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 
-/**
- * 并行云线下载：与 DownloadService.doDownload 同样的 engine.download 调用，
- * 但回调写到当前线程绑定的 LiveTask.Run（不覆盖主线状态）。
- * 由 ParallelPick 在选到云线后调用。
- */
+/** Non-BT adapter. A return value alone never counts as a published file. */
 public final class ParallelCloud {
     private ParallelCloud() { }
 
-    public static boolean run(final Context ctx, final String magnet, final String line,
-                              final LiveTask.Run r, final Object router) {
+    public static boolean run(Context ctx, String magnet, String line, LiveTask.Run r, Object router) {
+        Attempt listener = new Attempt(r, line);
         try {
-            Object engine = router.getClass().getMethod("engineOf", String.class).invoke(router, line);
-            if (engine == null) { r.stage = "无对应引擎"; return false; }
-            String h = TrackerBoost.hashOf(magnet);
-            if (h == null || h.length() == 0) h = String.valueOf(System.currentTimeMillis());
-            File base = new File(ctx.getFilesDir(), "downloads");
-            base.mkdirs();
-            final File target = new File(base, "dl-" + h);
-            target.mkdirs();
+            LineEngine engine = (LineEngine) router.getClass().getMethod("engineOf", String.class).invoke(router, line);
+            if (engine == null) { r.attemptError = "无对应引擎"; return false; }
+            File target = TaskRunner.directory(ctx, r, line);
+            // 29.37：pikpak 引擎（smali→SocketDownloader）把 target 当文件写。
+            // 之前拿到的是目录 downloads/<id>/pikpak → onStart 名字变成目录名 "pikpak"
+            // （界面标题显示 pikpak、没进度），写文件 open(EISDIR) 失败（第 21 轮换线后一直下不了）。
+            // 这里改成目录 + 磁力 dn 文件名。
+            if ("pikpak".equals(line)) {
+                String nm0 = "";
+                try {
+                    int di = magnet.indexOf("dn=");
+                    if (di >= 0) {
+                        nm0 = magnet.substring(di + 3);
+                        int amp = nm0.indexOf('&');
+                        if (amp >= 0) nm0 = nm0.substring(0, amp);
+                        nm0 = java.net.URLDecoder.decode(nm0.replace("+", "%2B"), "UTF-8");
+                    }
+                } catch (Throwable ignore) { }
+                nm0 = nm0.replace('/', '_').replace('\\', '_').trim();
+                if (nm0.length() == 0) nm0 = r.key + ".bin";
+                target = new File(target, nm0);
+            }
             r.line = line;
             r.stage = "准备中";
-            r.running = true;
-            r.finished = false;
-            Class<?> lc = Class.forName("com.coretools.magnet.engine.DownloadListener");
-            Object listener = Proxy.newProxyInstance(lc.getClassLoader(), new Class<?>[]{lc},
-                    new InvocationHandler() {
-                        public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
-                            String mn = m.getName();
-                            if ("onStart".equals(mn)) {
-                                if (args != null && args.length > 0 && args[0] != null)
-                                    r.name = String.valueOf(args[0]);
-                                if (args != null && args.length > 2 && args[2] instanceof Long)
-                                    r.total = (Long) args[2];
-                                r.stage = "下载中";
-                            } else if ("onProgress".equals(mn)) {
-                                long d = args != null && args.length > 0 && args[0] instanceof Long ? (Long) args[0] : 0;
-                                long t = args != null && args.length > 1 && args[1] instanceof Long ? (Long) args[1] : 0;
-                                long b = args != null && args.length > 2 && args[2] instanceof Number ? ((Number) args[2]).longValue() : 0;
-                                r.done = d;
-                                if (t > 0) r.total = t;
-                                r.rate = b;
-                                r.stage = "下载中";
-                            } else if ("onDone".equals(mn)) {
-                                File f = args != null && args.length > 0 && args[0] instanceof File ? (File) args[0] : null;
-                                try {
-                                    if (f != null) TaskStore.addFile(ctx, line, f);
-                                } catch (Throwable ignore) { }
-                                r.running = false; r.finished = true;
-                                LiveTask.RUNS.remove(r.key);
-                            } else if ("onError".equals(mn)) {
-                                String msg = args != null && args.length > 0 && args[0] != null ? String.valueOf(args[0]) : "";
-                                r.stage = "失败:" + msg;
-                                r.running = false; r.finished = true;
-                                LiveTask.RUNS.remove(r.key);
-                            }
-                            return mn.equals("onProgress") || mn.equals("onStart") || mn.equals("onError")
-                                    ? null : (m.getReturnType() == boolean.class ? Boolean.FALSE : null);
-                        }
-                    });
-            Method dm = engine.getClass().getMethod("download", String.class, File.class, lc);
-            Object ok = dm.invoke(engine, magnet, target, listener);
-            if (!(ok instanceof Boolean) || !((Boolean) ok)) {
-                if (r.stage == null || !r.stage.startsWith("失败")) r.stage = "下载失败";
-                r.running = false; r.finished = true;
-                LiveTask.RUNS.remove(r.key);
-            }
-            return true;
-        } catch (Throwable t) {
-            android.util.Log.w("ParallelCloud", "run " + t);
-            r.stage = "异常:" + t;
-            r.running = false; r.finished = true;
-            LiveTask.RUNS.remove(r.key);
+            boolean ok = engine.download(magnet, target, listener);
+            return listener.complete(ctx, ok);
+        } catch (Exception | LinkageError e) {
+            r.attemptError = "线路异常：" + e.getClass().getSimpleName();
             return false;
+        } finally {
+            listener.close();
+        }
+    }
+
+    /** The engine is synchronous; publish after it returns, once, on the owning task thread. */
+    private static final class Attempt implements DownloadListener {
+        private final LiveTask.Run run;
+        private final String line;
+        private volatile boolean closed;
+        private File output;
+        private String error;
+        private boolean done;
+        Attempt(LiveTask.Run run, String line) { this.run = run; this.line = line; }
+        private boolean active() { return !closed && !run.finished && !run.cancel && line.equals(run.line); }
+        public synchronized void onStart(String name, File file, long bytes) {
+            if (!active() || done) return;
+            if (name != null && !name.isEmpty()) run.name = name;
+            if (bytes > 0) run.total = bytes;
+            run.stage = "下载中";
+        }
+        public void onProgress(long bytes, long total, double rate) {
+            while (active() && run.paused) {
+                try { Thread.sleep(200); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            }
+            // 29.40：这里抛 LiveTask.Cancelled 时引擎线程没 catch → 取消 App 直接崩
+            //（第 22 轮取消 cilizhai：AndroidRuntime LiveTask$Cancelled at ParallelCloud.onProgress）。
+            // 只返回不更新；引擎自己的 LiveTask.cancelled() 检查会停。
+            if (run.cancel) return;
+            synchronized (this) {
+                if (!active() || done) return;
+                run.done = bytes;
+                if (total > 0) run.total = total;
+                run.rate = (long) rate;
+                run.stage = "下载中";
+            }
+        }
+        public synchronized void onDone(File file, long bytes) {
+            if (!active() || done) return;
+            done = true;
+            output = file;
+        }
+        public synchronized void onError(String message) {
+            if (!active() || done) return;
+            done = true;
+            error = message == null || message.isEmpty() ? "下载失败" : message;
+        }
+        synchronized void close() { closed = true; }
+        synchronized boolean complete(Context ctx, boolean ok) {
+            closed = true;
+            if (run.cancel) return false;
+            if (run.published || run.publishFailed || run.attemptError != null) return run.published;
+            if (error != null || !ok || !done) {
+                run.attemptError = error != null ? error : (ok ? "缺少完成回调" : "下载失败");
+                return false;
+            }
+            run.stage = "正在保存";
+            if (output != null && output.isFile()) TaskStore.addFile(ctx, line, output);
+            else if (output != null && output.isDirectory() && run.managed) {
+                if (!run.selection.names.isEmpty()) {
+                    java.util.Set<String> names = new java.util.HashSet<>();
+                    for (String entry : run.selection.names.split("\n")) {
+                        int tab = entry.lastIndexOf('\t');
+                        if (tab <= 0) { run.attemptError = "文件清单无效"; return false; }
+                        names.add(entry.substring(0, tab));
+                    }
+                    TaskStore.addFilesByName(ctx, line, output, names);
+                } else if (!run.selection.partial()) TaskStore.addFiles(ctx, line, output, 0L);
+            }
+            return run.published;
         }
     }
 }

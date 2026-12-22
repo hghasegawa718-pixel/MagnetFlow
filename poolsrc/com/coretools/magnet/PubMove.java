@@ -8,152 +8,108 @@ import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Log;
-
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.InputStream;
+import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 
-/**
- * 把下完的文件放进用户能找到的公共目录 Download/CoreTools。
- *
- * <p>Android 10+ 走 MediaStore（不需要存储权限，文件管理器可见）；
- * 更低版本直接写 /sdcard/Download/CoreTools。失败保留原文件不动。</p>
- */
+/** 产物发布到 Download/CoreTools；只在目标确认写完后清理源文件。 */
 public final class PubMove {
     private static final String TAG = "PubMove";
     public static final String SUB = "CoreTools";
-
     private PubMove() { }
 
     public static final class Moved {
-        public final String name; public final long size; public final String uri;
+        public final String name;
+        public final long size;
+        public final String uri;
         Moved(String n, long s, String u) { name = n; size = s; uri = u; }
     }
 
-    public static java.util.List<Moved> moveAll(Context ctx, File dir) {
-        java.util.List<Moved> out = new java.util.ArrayList<Moved>();
-        if (ctx == null) { moveAllFile(dir); return out; }
-        if (dir == null || !dir.exists()) return out;
-        File[] fs = dir.listFiles();
-        if (fs == null) return out;
-        for (File f : fs) {
-            if (f.isDirectory()) { out.addAll(moveAll(ctx, f)); continue; }
-            try {
-                long size = f.length();   // 必须在删除源文件前取
-                String uri = Build.VERSION.SDK_INT >= 29 ? viaMediaStore(ctx, f) : viaFileUri(f);
-                if (uri != null) {
-                    if (f.delete()) Log.i(TAG, "moved " + f.getName());
-                    out.add(new Moved(f.getName(), size, uri));
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "move fail " + f.getName() + " " + t);
+    public static List<Moved> moveAll(Context ctx, File dir) {
+        List<Moved> out = new ArrayList<>();
+        try {
+            for (File f : TaskStorage.outputs(dir)) {
+                Moved published = publish(ctx, f, f.getName());
+                if (published != null) out.add(published);
             }
-        }
+        } catch (Exception e) { Log.w(TAG, "moveAll " + e.getClass().getSimpleName()); }
         return out;
     }
 
-    /** 搬单个文件到公开目录，返回 uri；失败返回 null（文件保留）。 */
     public static String moveOne(Context ctx, File f) { return moveOne(ctx, f, null); }
-
-    /** displayName 非空时用它作为落盘文件名（例如种子里的真名）。 */
     public static String moveOne(Context ctx, File f, String displayName) {
-        if (ctx == null || f == null || !f.exists()) return null;
-        try {
-            String dn = displayName == null || displayName.trim().length() == 0 ? f.getName() : displayName.trim();
-            String u = Build.VERSION.SDK_INT >= 29 ? viaMediaStoreNamed(ctx, f, dn) : viaFileNamed(f, dn);
-            if (u != null) { f.delete(); }
-            return u;
-        } catch (Throwable t) { Log.w(TAG, "moveOne " + t); return null; }
+        if (ctx == null) return null;
+        Moved moved = publish(ctx, f, displayName);
+        return moved == null ? null : moved.uri;
     }
 
-    private static String viaMediaStoreNamed(Context ctx, File src, String displayName) throws Exception {
-        ContentResolver r = ctx.getContentResolver();
-        ContentValues v = new ContentValues();
-        v.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
-        v.put(MediaStore.Downloads.MIME_TYPE, mime(displayName));
-        v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + SUB);
-        v.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-        if (uri == null) return null;
-        OutputStream out = r.openOutputStream(uri);
-        if (out == null) return null;
-        copy(new FileInputStream(src), out);
-        v.clear();
-        v.put(MediaStore.Downloads.IS_PENDING, 0);
-        r.update(uri, v, null, null);
-        return uri.toString();
-    }
+    private static final Object[] LOCKS = new Object[32];
+    static { for (int i = 0; i < LOCKS.length; i++) LOCKS[i] = new Object(); }
+    static Object lockFor(File f) { return LOCKS[f.getAbsolutePath().hashCode() & (LOCKS.length - 1)]; }
 
-    private static String viaFileNamed(File src, String displayName) throws Exception {
-        File pub = new File(Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS), SUB);
-        if (!pub.exists() && !pub.mkdirs()) return null;
-        File dst = new File(pub, displayName);
-        if (dst.exists()) dst.delete();
-        if (src.renameTo(dst)) return "file://" + dst.getAbsolutePath();
-        java.io.FileOutputStream fo = new java.io.FileOutputStream(dst);
-        copy(new FileInputStream(src), fo);
-        return dst.length() == src.length() ? "file://" + dst.getAbsolutePath() : null;
-    }
-
-    private static long sizeOf(File f, String uri) { return f.length(); }
-
-    private static void moveAllFile(File dir) {
-        if (dir == null || !dir.exists()) return;
-        File[] fs = dir.listFiles();
-        if (fs == null) return;
-        for (File f : fs) {
-            if (f.isDirectory()) { moveAllFile(f); continue; }
-            try { if (viaFile(f)) f.delete(); } catch (Throwable t) { Log.w(TAG, "file move " + t); }
+    // 大文件复制不占用历史写锁。兼容 moveOne/moveAll 的调用者需要搬移语义。
+    private static Moved publish(Context ctx, File f, String displayName) {
+        if (f == null) return null;
+        synchronized (lockFor(f)) {
+            if (!TaskStorage.isOutput(f)) return null;
+            long size = f.length(), modified = f.lastModified();
+            Moved result = copyOnly(ctx, f, displayName, size);
+            if (result != null) cleanSource(f, size, modified);
+            return result;
         }
     }
 
-    private static String viaMediaStore(Context ctx, File src) throws Exception {
-        ContentResolver r = ctx.getContentResolver();
-        ContentValues v = new ContentValues();
-        v.put(MediaStore.Downloads.DISPLAY_NAME, src.getName());
-        v.put(MediaStore.Downloads.MIME_TYPE, mime(src.getName()));
-        v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + SUB);
-        v.put(MediaStore.Downloads.IS_PENDING, 1);
-        Uri uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-        if (uri == null) return null;
-        OutputStream out = r.openOutputStream(uri);
-        if (out == null) return null;
-        copy(new FileInputStream(src), out);
-        v.clear();
-        v.put(MediaStore.Downloads.IS_PENDING, 0);
-        r.update(uri, v, null, null);
-        return uri.toString();
+    static void cleanSource(File f, long size, long modified) {
+        try {
+            if (f.isFile() && f.length() == size && f.lastModified() == modified && !f.delete()) Log.w(TAG, "source retained");
+        } catch (SecurityException e) { Log.w(TAG, "source retained"); }
     }
 
-    private static String viaFileUri(File src) throws Exception {
-        return viaFile(src) ? "file://" + new File("/sdcard/Download/" + SUB, src.getName()).getAbsolutePath() : null;
+    static Moved copyOnly(Context ctx, File f, String displayName, long size) {
+        String name = TaskStorage.displayName(f, displayName);
+        try {
+            if (ctx != null && Build.VERSION.SDK_INT >= 29) return viaMediaStore(ctx.getContentResolver(), f, name, size);
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUB);
+            File dst = TaskStorage.publishLocal(f, dir, name, size);
+            return new Moved(dst.getName(), size, "file://" + dst.getAbsolutePath());
+        } catch (Exception e) {
+            Log.w(TAG, "publish failed: " + e.getClass().getSimpleName());
+            return null;
+        }
     }
 
-    private static boolean viaFile(File src) throws Exception {
-        File pub = new File(Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS), SUB);
-        if (!pub.exists() && !pub.mkdirs()) return false;
-        File dst = new File(pub, src.getName());
-        if (dst.exists()) dst.delete();
-        if (src.renameTo(dst)) return true;
-        copy(new FileInputStream(src), new FileOutputStream(dst));
-        return dst.length() == src.length();
-    }
-
-    private static void copy(InputStream in, OutputStream out) throws Exception {
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        out.flush();
-        out.close();
-        in.close();
+    private static Moved viaMediaStore(ContentResolver r, File src, String name, long size) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+        values.put(MediaStore.Downloads.MIME_TYPE, mime(name));
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + SUB);
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IOException("no media item");
+        boolean published = false;
+        try {
+            try (OutputStream out = r.openOutputStream(uri)) { TaskStorage.copy(src, out, size); }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            if (r.update(uri, values, null, null) != 1) throw new IOException("media publish");
+            published = true;
+            // MediaStore 遇重名会自动编号；保存目标真实名称而不是猜测重命名规则。
+            try (android.database.Cursor c = r.query(uri, new String[]{MediaStore.Downloads.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && !c.isNull(0)) name = c.getString(0);
+            } catch (RuntimeException e) { Log.w(TAG, "media name unavailable"); }
+            return new Moved(name, size, uri.toString());
+        } finally {
+            if (!published) {
+                try { r.delete(uri, null, null); }
+                catch (RuntimeException ignore) { Log.w(TAG, "pending item retained"); }
+            }
+        }
     }
 
     private static String mime(String name) {
-        String n = name.toLowerCase();
+        String n = name.toLowerCase(java.util.Locale.ROOT);
         if (n.endsWith(".mp4")) return "video/mp4";
         if (n.endsWith(".mkv")) return "video/x-matroska";
         if (n.endsWith(".mp3")) return "audio/mpeg";

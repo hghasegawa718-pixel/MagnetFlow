@@ -34,6 +34,13 @@ import java.util.Map;
  */
 public final class SeedrV1 {
 
+    /** 29.24：fetch_file 的 name 是 URL 编码（Hell%20Yes...），显示前解码。 */
+    private static String dec(String s0) {
+        if (s0 == null || s0.length() == 0) return s0 == null ? "" : s0;
+        try { return java.net.URLDecoder.decode(s0.replace("+", "%2B"), "UTF-8"); }
+        catch (Throwable ignore) { return s0; }
+    }
+
     private static final String TAG = "CoreTools";
     private static final String TOKEN_URL = "https://www.seedr.cc/oauth_test/token.php";
     private static final String API_URL = "https://www.seedr.cc/oauth_test/resource.php";
@@ -125,7 +132,7 @@ public final class SeedrV1 {
                     return false;
                 }
                 String url = info.optString("url", "");
-                String name = info.optString("name", "");
+                String name = dec(info.optString("name", ""));
                 if (url.length() == 0) {
                     Log.w(TAG, "[seedr-v1] 直链为空");
                     return false;
@@ -206,7 +213,7 @@ public final class SeedrV1 {
                     return false;
                 }
                 String url = info.optString("url", "");
-                String name = info.optString("name", "");
+                String name = dec(info.optString("name", ""));
                 if (url.length() == 0) {
                     Log.w(TAG, "[seedr-v1] 直链为空");
                     return false;
@@ -231,7 +238,7 @@ public final class SeedrV1 {
             long totalAll = 0;
             for (org.json.JSONObject f : chosen) totalAll += f.optLong("size", 0);
             final long totalAllF = totalAll;
-            if (listener != null) listener.onStart("seedr", dir, totalAllF);
+            if (listener != null) listener.onStart(dec(dir.getName()), dir, totalAllF);
             final long[] doneAll = {0L};
             for (int i = 0; i < chosen.size(); i++) {
                 final org.json.JSONObject f = chosen.get(i);

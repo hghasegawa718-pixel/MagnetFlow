@@ -554,7 +554,9 @@
     # line extra 有时是空的（DownloadService$1 构造参数在特定时序下会被覆盖），
     # 空的 line 会让 MagnetRouter.engineOf 返回 null，走进「无对应引擎」直接失败。
     # 退回 RetryPlan.current（真正在跑的那条线）。
-    goto :line_check2
+    invoke-static {p2}, Lcom/coretools/magnet/RetryPlan;->isEmpty(Ljava/lang/String;)Z
+    move-result v9
+    if-eqz v9, :line_check2
 
     sget-object p2, Lcom/coretools/magnet/RetryPlan;->current:Ljava/lang/String;
 
@@ -716,9 +718,6 @@
 
     move-result p1
 
-    # engine 返回 true = 真的下完了：成功信号只在这里打（不能靠"没失败"推断）
-    if-eqz p1, :skip_ok_signal
-
     # 用户取消时 engine 返回 false，不会走到下面 finish()，
     # running 永远是 true → 卡片永远挂着。这里补一个取消分支。
     invoke-static {}, Lcom/coretools/magnet/LiveTask;->cancelled()Z
@@ -739,6 +738,7 @@
     return-void
 
     :not_cancelled_after_engine
+    if-eqz p1, :skip_ok_signal
     # 原来只有 BtDownload 会调 LiveTask.finish()，cilizhai/torbox/seedr
     # 这些走 LineEngine 的线路完成后 running 一直为 true，
     # 界面就永远停在"下载中"（进度 100% 但不切已完成）。
@@ -746,15 +746,7 @@
 
     invoke-static {}, Lcom/coretools/magnet/RetryPlan;->noteSuccess()V
 
-    # 成功后把文件搬到公开下载目录并写入 tasks.jsonl（下载页「已完成」）
-    move-object v6, p0
-
-    move-object v7, p2
-
-    move-object v8, v3
-
-    # 恢复：torbox 等云盘线路不走 onDone，只有这里能记。
-    # 目录会被 TaskStore.addFile 的 findBiggest 换成真实文件，同名有 dedup 去重。
+    # 只补录明确的单个产物，不猜测共享目录中的最大文件。
     move-object v6, p0
     move-object v7, p2
     move-object v8, v3
@@ -1366,6 +1358,12 @@ const-string p1, "\u4e0b\u8f7d\u5931\u8d25"
 .method public onStartCommand(Landroid/content/Intent;II)I
     .locals 10
 
+    # Enter foreground once, including on cancellation or malformed intents.
+    invoke-direct {p0}, Lcom/coretools/magnet/ui/DownloadService;->buildNotification()Landroid/app/Notification;
+    move-result-object v2
+    const/4 v1, 0x1
+    invoke-virtual {p0, v1, v2}, Lcom/coretools/magnet/ui/DownloadService;->startForeground(ILandroid/app/Notification;)V
+
     # 每次进来都确保 LiveTask.appCtx 有值。
     # 原来只有 PoolService.onCreate 会赋它，用户直接点下载时
     # appCtx 是 null，ctl_cancel / ctl_pause 全部读不到，
@@ -1386,6 +1384,7 @@ const-string p1, "\u4e0b\u8f7d\u5931\u8d25"
     const-string v1, "/data/data/com.coretools.magnet/files/nextline.txt"
     invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
     invoke-virtual {v0}, Ljava/io/File;->delete()Z
+    invoke-virtual {p0}, Lcom/coretools/magnet/ui/DownloadService;->stopSelf()V
     const/4 v0, 0x2
     return v0
     :not_cancelled_svc
@@ -1479,15 +1478,6 @@ const-string p1, "\u4e0b\u8f7d\u5931\u8d25"
     goto :goto_3
 
     :cond_3
-    const/4 v1, 0x1
-
-    .line 81
-    invoke-direct {p0}, Lcom/coretools/magnet/ui/DownloadService;->buildNotification()Landroid/app/Notification;
-
-    move-result-object v2
-
-    invoke-virtual {p0, v1, v2}, Lcom/coretools/magnet/ui/DownloadService;->startForeground(ILandroid/app/Notification;)V
-
     .line 82
     iget-boolean v1, p0, Lcom/coretools/magnet/ui/DownloadService;->running:Z
 

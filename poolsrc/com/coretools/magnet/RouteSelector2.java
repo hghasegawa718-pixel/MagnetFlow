@@ -54,6 +54,9 @@ public final class RouteSelector2 {
     private static final String TAG = "RouteSel2";
     /** 最近一次选路的候选顺序（首位=选中）。保留给无参 rankedCsv() 兼容 smali。 */
     public static volatile String[] lastRanked = new String[0];
+
+    /** 探测过程文本：写进 routehud.json 的 probe_log，雷达顶部日志框实时显示“现在到哪一步”。 */
+    static final StringBuilder HUD_LOG = new StringBuilder();
     /** 按磁力 hash 绑定的候选顺序：多任务并发时不会互相串。 */
     private static final java.util.Map<String, String[]> RANKED =
             new java.util.concurrent.ConcurrentHashMap<String, String[]>();
@@ -203,6 +206,44 @@ public final class RouteSelector2 {
      * 云盘试提交（规则①②③的种子级验证）。
      * 失败按 kind 分类，写进 dropArr 并移出 live；成功只记 trialMs（不动 bps，量纲不再混淆）。
      */
+    /** 单线试提交可能阻塞 30s+（xunlei/pikpak 等）；放在线程里等，取消时立刻放弃不等它跑完。 */
+    private static LineTrial.Result probeCancelable(final Context ctx, final String line,
+                                                    final String magnet) throws Exception {
+        final LineTrial.Result[] out = new LineTrial.Result[1];
+        final Throwable[] err = new Throwable[1];
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try { out[0] = LineTrial.probe(ctx, line, magnet); }
+                catch (Throwable e) { err[0] = e; }
+            }
+        }, "trial-" + line);
+        t.setDaemon(true);
+        t.start();
+        while (t.isAlive()) {
+            if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
+            t.join(200L);
+        }
+        if (err[0] != null) throw new RuntimeException(err[0]);
+        return out[0];
+    }
+
+    private static boolean isCloudLine(String ln) {
+        return "pikpak".equals(ln) || "terabox".equals(ln) || "torbox".equals(ln)
+                || "seedr".equals(ln) || "cilizhai".equals(ln);
+    }
+
+    /** 从 magnet 的 dn= 取显示名（URL 解码）。 */
+    static String dnOfMagnet(String magnet) {
+        try {
+            int i = magnet.indexOf("dn=");
+            if (i < 0) return "";
+            String s = magnet.substring(i + 3);
+            int amp = s.indexOf('&');
+            if (amp >= 0) s = s.substring(0, amp);
+            return java.net.URLDecoder.decode(s.replace("+", "%2B"), "UTF-8");
+        } catch (Throwable t) { return ""; }
+    }
+
     private static void trialAll(Context ctx, String magnet, List<Cand> live,
                                  JSONArray dropArr) {
         if (ctx == null || magnet == null || live.isEmpty()) return;
@@ -213,8 +254,11 @@ public final class RouteSelector2 {
             // 已经有实测吞吐的（bt/xunlei/webseed 这类直连线路）不用再试
             if (c.bps > 0) continue;
             LineTrial.Result r = null;
-            try { r = LineTrial.probe(ctx, c.line, magnet); }
-            catch (Throwable t) { android.util.Log.w("RouteSel2", "trial ex " + c.line + ": " + t); }
+            try { r = probeCancelable(ctx, c.line, magnet); }
+            catch (Throwable t) {
+                if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
+                android.util.Log.w("RouteSel2", "trial ex " + c.line + ": " + t);
+            }
             if (r == null) continue;   // 该线路没实现试提交，保持原样
             if (!r.ok) {
                 if ("temp".equals(r.kind)) {
@@ -386,6 +430,21 @@ public final class RouteSelector2 {
      *         picked（最快线路名，没有候选时 "none"）、elapsed_ms
      */
     public static JSONObject decide(Context ctx, String magnet, long size, List<?> probes) throws Exception {
+        RouteRound round = RouteRound.begin(LiveTask.cur(), magnet);
+        LineTrial.beginSpeeds();
+        try { return decideRound(ctx, magnet, size, probes, round); }
+        finally { LineTrial.endSpeeds(); }
+    }
+
+    /** 换线只消费绑定 Run 的本轮有效结果，绝不拼入历史全局候选。 */
+    public static List<String> attempts(String magnet, String picked) {
+        LiveTask.Run run = LiveTask.cur();
+        if (run == null || run.cancel || run.finished) return Collections.emptyList();
+        return RouteRound.attempts(run, magnet, picked);
+    }
+
+    private static JSONObject decideRound(Context ctx, String magnet, long size, List<?> probes,
+                                          RouteRound round) throws Exception {
         if (ctx != null) sCtx = ctx;
         if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
         try { com.coretools.magnet.RouteStats.loadRecentFails(ctx); } catch (Throwable ignore) { }
@@ -421,7 +480,7 @@ public final class RouteSelector2 {
                 // 不能用最大值：p2sp / webseed 的索引有时会命中同名但完全不同的
                 // 资源，返回 50GB 这种离谱 size，结果把 2GB 的种子判成"容量不足"，
                 // pikpak(6G)/seedr(2G) 直接被 drop。取中位数更稳。
-                if (ps > 0) { probeSizes.add(ps); }
+                if (ps > 0 && c.hit && RouteRound.Engine.known(c.line)) { probeSizes.add(ps); }
                 c.url = firstUrl(fUrls, p);
                 all.add(c);
             }
@@ -456,9 +515,9 @@ public final class RouteSelector2 {
         } catch (Throwable ignore) { }
 
         // ⓪ 全局磁盘门槛：所有线路最终都写同一分区，不够就别开下（原来当成排序键，恒等无意义）
-        boolean diskTooLow = false;
+        long localBytes = pickSize > 0 ? pickSize : effSize;
         long usableAll = usableBytes();
-        if (effSize > 0 && usableAll > 0 && usableAll < effSize * 2L) diskTooLow = true;
+        boolean diskTooLow = RouteRound.diskTooLow(localBytes, usableAll);
 
         // ⓪ 违规负缓存 → ① 死种 → ② 容量 → ③ 违规
         final String vHash;
@@ -468,15 +527,40 @@ public final class RouteSelector2 {
             Cand c = all.get(i);
             JSONObject rec = new JSONObject();
             rec.put("line", c.line);
+            if (!RouteRound.Engine.known(c.line)) {
+                rec.put("drop", "未知线路或探测超时");
+                dropArr.put(rec);
+                continue;
+            }
             // 云线路的“号池可用数”= 0（全部 denylist / 限流冷却 / 每日次数用完）时，
             // 这条线现在根本没有可用号：探路→下载必当场失败。直接淘汰，别让它进 kept。
-            if (!"bt".equals(c.line) && !"webseed".equals(c.line) && !"p2sp".equals(c.line)) {
+            if (kindOf(c.line) == 1) {
                 int pok = poolOk(ctx, c.line);
                 if (pok == 0) {
-                    rec.put("drop", "无号可用（池内 0 可用）");
-                    dropArr.put(rec);
-                    continue;
+                    // poolstatus 可能滞后（体检轮还没跑/上一轮误判），池文件里明明有号。
+                    // 有号就放行交给试提交实测，别凭旧状态一票“无号可用”。
+                    int rows = accountRows(ctx, c.line);
+                    if (rows > 0) {
+                        c.note = (c.note == null ? "" : c.note)
+                                + "；池状态旧(0可用)，池文件有 " + rows + " 行，按试提交实测判定";
+                    } else {
+                        rec.put("drop", "无号可用（池内 0 可用）");
+                        dropArr.put(rec);
+                        continue;
+                    }
                 }
+            }
+            // 29.38：磁力宅只给单个视频文件（云端只列 1 个 "xxx.mkv" 条目）。
+            // 用户多选文件时它只能下那一个 → 选路直接跳过它，交给能多文件的线路（BT/其它云线）。
+            if ("cilizhai".equals(c.line)) {
+                try {
+                    int[] pks0 = com.coretools.magnet.Settings.selectedFiles();
+                    if (pks0 != null && pks0.length > 1) {
+                        rec.put("drop", "多文件选择：磁力宅只出单文件，跳过");
+                        dropArr.put(rec);
+                        continue;
+                    }
+                } catch (Throwable ignore) { }
             }
             if (vHash.length() == 40) {
                 try {
@@ -567,19 +651,18 @@ public final class RouteSelector2 {
             }
             // 落盘线路要检查本地磁盘：0 不等于无限
             c.maxFree = cap.maxFree;
-            if (effSize > 0) {   // 云端也落手机盘，不能只看"是不是直连线路"
-                long usable = usableBytes();
-                if (usable > 0 && usable < effSize * 2L) {   // 下载+合并至少要 2 倍空间
-                    c.diskLow = true;
-                    note.append("；本地磁盘不足(").append(usable / (1024 * 1024)).append("MB)");
-                }
+            if (diskTooLow) {
+                c.diskLow = true;
+                rec.put("drop", "本地磁盘不足");
+                dropArr.put(rec);
+                continue;
             }
             if (c.url.length() == 0) note.append("；无直链，不参与实测，按探测延迟回退");
             c.note = note.toString();
             live.add(c);
         }
 
-        writeHud(ctx, "probe", all, null, null, t0, null);
+        writeHud(ctx, "probe", all, live, null, t0, null);
         writeHud(ctx, "drop", all, live, dropArr, t0, null);
         // ④ 并行测速：全部候选同时起跑，2 秒后统一收表
         runSpeedTest(live);
@@ -609,16 +692,24 @@ public final class RouteSelector2 {
                     th[i] = new Thread(new Runnable() {
                         public void run() {
                             try {
+                                // 实测窗口 40s：转存已完成的线几秒就能 Range 2MB 测到速度；
+                                // 冷种 40s 测不到，等 90s 也一样测不到，反而白拖选路时间。
+                                // 全零时有“不自动开下”闸兜底，不用靠长窗口抢救测速。
                                 bpsArr[idx] = LineTrial.measureAfterTrial(cctx, cc.line, mg, 40000L);
                             } catch (Throwable ignore) { }
                         }
                     }, "measure-" + cc.line);
                     th[i].start();
                 }
-                long dl = System.currentTimeMillis() + 45000L;
-                for (int i = 0; i < th.length; i++) {
-                    long left = dl - System.currentTimeMillis();
-                    if (left > 0) { try { th[i].join(left); } catch (Throwable ignore) { } }
+                long dl = System.currentTimeMillis() + 50000L;
+                boolean cxl = false;
+                for (int i = 0; i < th.length && !cxl; i++) {
+                    while (System.currentTimeMillis() < dl) {
+                        if (com.coretools.magnet.LiveTask.cancelled()) { cxl = true; break; }
+                        if (!th[i].isAlive()) break;
+                        long left = dl - System.currentTimeMillis();
+                        try { th[i].join(Math.min(left > 0 ? left : 1L, 200L)); } catch (Throwable ignore) { }
+                    }
                 }
                 for (int i = 0; i < cloud.size(); i++) {
                     if (bpsArr[i] > 0) {
@@ -633,7 +724,7 @@ public final class RouteSelector2 {
         } catch (Throwable ignore) { }
         // 其余云线（pikpak/terabox/cilizhai）测速是异步线程：等它们完成并收回实测 bps
         try {
-            long dl2 = System.currentTimeMillis() + 40000L;
+            long dl2 = System.currentTimeMillis() + 50000L;
             while (System.currentTimeMillis() < dl2 && LineTrial.speedRunning()) {
                 if (com.coretools.magnet.LiveTask.cancelled()) throw new IllegalStateException("cancelled");
                 Thread.sleep(200L);
@@ -662,8 +753,6 @@ public final class RouteSelector2 {
                 Log.i(TAG, "cand " + lineV + " bps=" + bpsV);
             } catch (Throwable ignore) { }
         }
-        Collections.sort(live, CMP);
-
         // 写 note 前再捞一次异步 bps（speedProbeTerabox 是线程，可能刚好在等待窗口之后才回来）
         for (int i = 0; i < live.size(); i++) {
             Cand c0 = live.get(i);
@@ -676,6 +765,8 @@ public final class RouteSelector2 {
                 }
             }
         }
+        if (LiveTask.cancelled()) throw new IllegalStateException("cancelled");
+        Collections.sort(live, CMP);
         boolean allZero = true;
         for (int i = 0; i < live.size(); i++) {
             if (live.get(i).bps > 0) { allZero = false; break; }
@@ -710,10 +801,60 @@ public final class RouteSelector2 {
         int pickIdx = -1;
         for (int i = 0; i < live.size(); i++) {
             Cand cc = live.get(i);
-            if ("p2sp".equals(cc.line) && !cc.hit) continue;
+            if (!cc.hit || cc.diskLow || diskTooLow) continue;
             pickIdx = i; break;
         }
+        // 全零实测时的决断（29.3 改回）：有“试提交 OK”（verified）的候选就选它开下——
+        // 全零实测时的决断（29.6，权衡试提交后）：
+        // 试提交 OK 只=“任务受理成功”，不代表能下（seedr/torbox 转存慢，选了就卡“准备中”）。
+        // 全零=没有任何线路证明能下 → 优先选 BT（本地线，有进度/可换线），不选没速度的云线。
+        // 没有 BT 候选时才退回 verified 云线；连 verified 都没有 → none。
+        if (allZero && pickIdx >= 0) {
+            int btIdx = -1;
+            for (int i = 0; i < live.size(); i++) {
+                Cand cc = live.get(i);
+                if ("bt".equals(cc.line) && cc.hit && !cc.diskLow && !diskTooLow) { btIdx = i; break; }
+            }
+            if (btIdx >= 0) {
+                pickIdx = btIdx;
+            } else {
+                boolean anyVerifiedPick = false;
+                for (int i = 0; i < live.size(); i++) {
+                    Cand cc = live.get(i);
+                    if (cc.verified && cc.hit && !cc.diskLow && !diskTooLow) { anyVerifiedPick = true; break; }
+                }
+                if (!anyVerifiedPick) {
+                    pickIdx = -1;
+                    try {
+                        JSONObject rec = new JSONObject();
+                        rec.put("line", "无线路命中");
+                        rec.put("drop", "全部线路本轮无实测速度且无试提交验证，不自动开下（可重试或手动选线）");
+                        dropArr.put(rec);
+                    } catch (Throwable ignore) { }
+                }
+            }
+        }
         String picked = pickIdx < 0 ? "none" : live.get(pickIdx).line;
+        // 29.28：选路定完，把未选中的云线试提交任务清掉（pikpak 试测会 keep task/file 不删，最典型）。
+        // 用磁力的 dn 当名字交给 CloudPurge 各线按名删（seedr/torbox/pikpak/terabox/cilizhai）。
+        try {
+            if (!"pikpak".equals(picked)) {
+                try { com.coretools.magnet.LineTrial.cleanupPikpakTrial(ctx); }
+                catch (Throwable ignore) { }
+            }
+            String dn0 = dnOfMagnet(magnet);
+            if (dn0.length() >= 2) {
+                // 29.31：原来只遍历 live（kept）→ 被 dropped 的线（pikpak 试提交 30s 未完成等）
+                // 试提交任务从来没清 → 10 轮实测后 PikPak 6 个号还有 Sintel/Tears/Agent 残留。
+                // 改成遍历 all（含 dropped），凡非 picked 的云线都按 dn 清一次（purgeByName 只删名字匹配的）。
+                for (int i = 0; i < all.size(); i++) {
+                    Cand cc0 = all.get(i);
+                    if (cc0 == null || !isCloudLine(cc0.line) || cc0.line.equals(picked)) continue;
+                    try { com.coretools.magnet.CloudPurge.purgeAsync(ctx, cc0.line, dn0); }
+                    catch (Throwable ignore) { }
+                }
+            }
+        } catch (Throwable ignore) { }
         long elapsed = System.currentTimeMillis() - t0;
         out.put("size", effSize);
         out.put("disk_too_low", diskTooLow);
@@ -727,10 +868,11 @@ public final class RouteSelector2 {
             if (pickIdx >= 0) order.add(live.get(pickIdx).line);
             for (int i = 0; i < live.size(); i++) {
                 Cand cc = live.get(i);
-                if ("p2sp".equals(cc.line) && !cc.hit) continue;
+                if (!cc.hit || cc.diskLow || diskTooLow) continue;
                 String ln = cc.line;
                 if (!order.contains(ln)) order.add(ln);
             }
+            round.publish(order);
             String[] arr = order.toArray(new String[0]);
             lastRanked = arr;
             try {
@@ -782,6 +924,24 @@ public final class RouteSelector2 {
                                  JSONArray dropArr, long t0, String picked) {
         try {
             if (ctx == null || all == null) return;
+            long el = System.currentTimeMillis() - t0;
+            try {
+                synchronized (HUD_LOG) {
+                    if ("probe".equals(stage)) {
+                        HUD_LOG.append(String.format(java.util.Locale.US, "%d 线探测完成，保留 %d 条候选\n",
+                                all.size(), live == null ? 0 : live.size()));
+                    } else if ("drop".equals(stage)) {
+                        HUD_LOG.append("过滤无效候选（" + (dropArr == null ? 0 : dropArr.length())
+                                + " 条被淘汰）\n");
+                    } else if ("speed".equals(stage)) {
+                        HUD_LOG.append("实测测速中…\n");
+                    } else if ("trial".equals(stage)) {
+                        HUD_LOG.append("云盘试提交完成\n");
+                    } else if ("pick".equals(stage)) {
+                        HUD_LOG.append("选路完成：" + (picked == null ? "none" : picked) + "\n");
+                    }
+                }
+            } catch (Throwable ignore) { }
             java.util.Map<String, String> dead = new java.util.HashMap<String, String>();
             java.util.Map<String, Cand> liveBy = new java.util.HashMap<String, Cand>();
             if (dropArr != null) {
@@ -791,11 +951,33 @@ public final class RouteSelector2 {
                 }
             }
             if (live != null) for (int i = 0; i < live.size(); i++) liveBy.put(live.get(i).line, live.get(i));
+            // pick 阶段补逐线结论：雷达节点只放短标签，完整原因看顶部日志框
+            try {
+                if ("pick".equals(stage)) {
+                    synchronized (HUD_LOG) {
+                        for (int i = 0; i < all.size(); i++) {
+                            Cand a = all.get(i);
+                            if (a == null || a.line == null) continue;
+                            String why = dead.get(a.line);
+                            if (why != null && why.length() > 0) {
+                                String s = why;
+                                if (s.length() > 44) s = s.substring(0, 44) + "…";
+                                HUD_LOG.append("判死 " + a.line + "：" + s + "\n");
+                            } else if (liveBy.containsKey(a.line)) {
+                                Cand c = liveBy.get(a.line);
+                                HUD_LOG.append("保留 " + a.line
+                                        + (c.bps > 0 ? " 实测" : (c.verified ? " 试提交OK" : " 候选")) + "\n");
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignore) { }
             JSONObject h = new JSONObject();
             h.put("stage", stage);
             h.put("ts", System.currentTimeMillis());
-            h.put("elapsed_ms", System.currentTimeMillis() - t0);
+            h.put("elapsed_ms", el);
             h.put("picked", picked == null ? "" : picked);
+            h.put("probe_log", HUD_LOG.toString());
             JSONArray ls = new JSONArray();
             java.util.Set<String> seen = new java.util.HashSet<String>();
             for (int i = 0; i < all.size(); i++) {
@@ -830,12 +1012,46 @@ public final class RouteSelector2 {
                 ls.put(o);
             }
             h.put("lines", ls);
-            java.io.File tmp = new java.io.File(ctx.getFilesDir(), "routehud.tmp");
-            java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp, false);
+            LiveTask.Run owner = LiveTask.cur();
+            if (owner != null) {
+                h.put("taskId", owner.key);
+                owner.hud = h;
+            }
+            java.io.File tmp = java.io.File.createTempFile("routehud-", ".tmp", ctx.getFilesDir());
+            try {
+                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(tmp)) {
+                    fo.write(h.toString().getBytes("UTF-8"));
+                }
+                if (!tmp.renameTo(new java.io.File(ctx.getFilesDir(), "routehud.json"))) Log.w(TAG, "HUD 保存失败");
+            } finally { if (tmp.exists()) tmp.delete(); }
+        } catch (Throwable ignore) { }
+    }
+
+    /** 新任务启动时写初始快照：清掉上一条任务的旧路线图，否则雷达一弹出就显示
+     *  上一条的“pikpak 30s 未完成”等旧结果，用户以为新任务几秒就被判死。 */
+    public static void resetHud(Context ctx) {
+        try {
+            if (ctx == null) return;
+            synchronized (HUD_LOG) { HUD_LOG.setLength(0); HUD_LOG.append("开始探测 9 条线路…\n"); }
+            org.json.JSONObject h = new org.json.JSONObject();
+            h.put("stage", "probe");
+            h.put("ts", System.currentTimeMillis());
+            h.put("elapsed_ms", 0);
+            h.put("picked", "");
+            h.put("probe_log", HUD_LOG.toString());
+            org.json.JSONArray ls = new org.json.JSONArray();
+            for (String id : RouteRound.Engine.ids()) {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("line", id);
+                o.put("state", "probing");
+                ls.put(o);
+            }
+            h.put("lines", ls);
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "routehud.json");
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(f, false);
             fo.write(h.toString().getBytes("UTF-8"));
             fo.flush();
             fo.close();
-            tmp.renameTo(new java.io.File(ctx.getFilesDir(), "routehud.json"));
         } catch (Throwable ignore) { }
     }
 
@@ -986,6 +1202,8 @@ public final class RouteSelector2 {
         try {
             SubmitLog.log("pick start probes=" + (probes == null ? -1 : probes.size()) + " magnet=" + SubmitLog.shortOf(magnet));
             org.json.JSONObject r = decide(ctx, magnet, 0L, probes);
+            if (LiveTask.cur() != null) r.put("taskId", LiveTask.cur().key);
+            logRow(ctx, r);
             // 磁盘不够就别开下（全局门槛，之前只输出没人用）
             if (r.optBoolean("disk_too_low", false)) {
                 Log.w(TAG, "disk too low, refuse to start: usable=" + r.optLong("usable_bytes"));
@@ -1002,18 +1220,10 @@ public final class RouteSelector2 {
                     + "ms probes=[" + sb.toString().trim() + "]");
             // 原来是 logRow(null, r)：ctx=null 时写到 /data/local/tmp，
             // 而 App 的 uid 没权限写那里，导致选路记录全部丢失（0 字节）。
-            logRow(ctx, r);
-            // 全部线路本轮都没实测到字节（bps=0）→ 不自动开下：
-            // 试提交 OK、试提交快都不等于这条种子能下（用户明确要求：没实测速度别选上）。
+            // 只允许本轮决策命中的探针；不重新启用被过滤掉的 BT 或其他线路。
             if (!"none".equals(picked)) {
-                for (Object p : probes) if (picked.equals(lineOf(p))) return p;
-            }
-            // 所有线路都不命中 → 按用户要求兜底到纯 BT：返回 probes 里的 bt 探针
-            //（即使 decide 把它按"无 peer"丢了）。
-            for (Object p : probes) {
-                if ("bt".equals(lineOf(p))) {
-                    Log.w(TAG, "no line picked -> fallback to bt");
-                    return p;
+                for (Object p : probes) {
+                    if (p != null && picked.equals(lineOf(p)) && boolOf(p.getClass().getField("hit"), p)) return p;
                 }
             }
             return null;
@@ -1029,14 +1239,15 @@ public final class RouteSelector2 {
     }
 
     /** 落盘一行（A/B 对比用）。 */
-    public static void logRow(Context ctx, org.json.JSONObject row) {
+    public static synchronized void logRow(Context ctx, org.json.JSONObject row) {
         try {
-            java.io.File dir = ctx != null ? ctx.getFilesDir() : new java.io.File("/data/local/tmp");
-            java.io.FileOutputStream fo = new java.io.FileOutputStream(
-                    new java.io.File(dir, "routeselect2.jsonl"), true);
-            fo.write((row.toString() + "\n").getBytes("UTF-8"));
-            fo.flush();
-            fo.close();
+            if (ctx == null) return;
+            java.io.File dir = ctx.getFilesDir();
+            java.io.File log = new java.io.File(dir, "routeselect2.jsonl");
+            if (log.length() > 1024 * 1024 && !log.renameTo(new java.io.File(dir, "routeselect2.jsonl.1"))) return;
+            try (java.io.FileOutputStream fo = new java.io.FileOutputStream(log, true)) {
+                fo.write((row.toString() + "\n").getBytes("UTF-8"));
+            }
         } catch (Throwable ignore) { }
     }
 
@@ -1174,7 +1385,7 @@ public final class RouteSelector2 {
 
     /** 这些线路最终写手机磁盘，容量等于本地可用空间。 */
     private static boolean isDiskLine(String line) {
-        return "bt".equals(line) || "webseed".equals(line) || "p2sp".equals(line);
+        return "bt".equals(line) || "webseed".equals(line) || "p2sp".equals(line) || "xunlei".equals(line);
     }
 
     private static long usableBytes() {
@@ -1211,6 +1422,27 @@ public final class RouteSelector2 {
             if (v.length() == 0) return -1;
             return Integer.parseInt(v.split("\\|")[0].trim());
         } catch (Throwable t) { return -1; }
+    }
+
+    /** 池文件里的账号行数：poolstatus 滞后时的兜底证据（有号就交给试提交实测）。 */
+    private static int accountRows(android.content.Context ctx, String line) {
+        try {
+            if (ctx == null) return 0;
+            java.io.File dir = new java.io.File(ctx.getFilesDir(), "accounts");
+            java.io.File f = new java.io.File(dir, line + "_accounts.jsonl");
+            if (!f.isFile()) {
+                // cilizhai 的下载链读 txt；txt 存在就算有号
+                java.io.File txt = new java.io.File(dir, line + "_token.txt");
+                return (txt.isFile() && txt.length() > 4) ? 1 : 0;
+            }
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            int n = 0;
+            String s;
+            while ((s = br.readLine()) != null) if (s.trim().length() > 4) n++;
+            br.close();
+            return n;
+        } catch (Throwable t) { return 0; }
     }
 
     private static String lineOf(Object p) {

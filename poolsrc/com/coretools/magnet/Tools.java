@@ -54,13 +54,15 @@ public final class Tools {
             HttpURLConnection c = null;
             long t0 = System.currentTimeMillis();
             try {
-                c = (HttpURLConnection) (p == null ? new URL(u).openConnection() : new URL(u).openConnection(p));
+                c = (HttpURLConnection) new URL(u).openConnection(p == null ? Proxy.NO_PROXY : p);
+                c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(8000);
                 c.setRequestProperty("User-Agent", "CoreTools/1.0");
                 int code = c.getResponseCode();
                 long ms = System.currentTimeMillis() - t0;
-                if (code > 0) return "通（HTTP " + code + "，" + ms + "ms）";
+                if (Maintenance.probeOk(code, u.equals(urls[0]))) return "通（HTTP " + code + "，" + ms + "ms）";
+                if (u.equals(urls[urls.length - 1])) return "未通过（HTTP " + code + "）";
             } catch (Throwable e) {
                 long ms = System.currentTimeMillis() - t0;
                 if (u.equals(urls[urls.length - 1])) return "不通（" + ms + "ms，" + shortErr(e) + "）";
@@ -146,35 +148,27 @@ public final class Tools {
         return b + " B";
     }
 
-    /** 清理下载目录里的半截文件（.part/.tmp/.download 和 0 字节残留），返回释放字节数。 */
-    public static long cleanTemp(Context ctx) {
-        long freed = 0;
-        try {
-            java.io.File dir = ctx.getExternalFilesDir("downloads");
-            if (dir == null) dir = new java.io.File(ctx.getFilesDir(), "downloads");
-            freed = cleanTempIn(dir);
-            // 磁力预览会在 cache/preview 留空壳目录与残留
-            java.io.File pv = new java.io.File(ctx.getCacheDir(), "preview");
-            freed += cleanTempIn(pv);
-        } catch (Throwable t) { Log.w(TAG, "cleanTemp " + t); }
-        return freed;
+    public static long cleanTemp(Context ctx) { return clean(ctx).bytes; }
+
+    public static String cleanTempSummary(Context ctx) {
+        Maintenance.Cleanup c = clean(ctx);
+        if (c.busy) return "存在下载或可恢复任务，已停止清理；已处理 " + c.count + " 个文件";
+        return "已清理 " + c.count + " 个临时文件，释放 " + humanSize(c.bytes) + "，失败 " + c.errors + " 个";
     }
 
-    private static long cleanTempIn(java.io.File dir) {
-        long freed = 0;
-        if (dir == null || !dir.exists()) return 0;
-        java.io.File[] fs = dir.listFiles();
-        if (fs == null) return 0;
-        for (java.io.File f : fs) {
-            if (f.isDirectory()) { freed += cleanTempIn(f); continue; }
-            String n = f.getName().toLowerCase();
-            boolean junk = n.endsWith(".part") || n.endsWith(".tmp") || n.endsWith(".download");
-            if (junk || f.length() == 0) {
-                long len = f.length();
-                if (f.delete()) freed += len;
-            }
+    private static Maintenance.Cleanup clean(Context ctx) {
+        Maintenance.Cleanup result = new Maintenance.Cleanup();
+        File dir = ctx.getFilesDir();
+        long now = System.currentTimeMillis();
+        File legacy = new File(dir, "live.json");
+        if ((legacy.isFile() && now - legacy.lastModified() < 86400000L) || !new TaskJournal(dir).load(now).isEmpty()) {
+            result.busy = true;
+            return result;
         }
-        return freed;
+        Maintenance.Busy busy = LiveTask::anyActive;
+        for (File root : new File[]{new File(dir, "downloads"), ctx.getExternalFilesDir("downloads"), new File(ctx.getCacheDir(), "preview")})
+            Maintenance.clean(root, busy, result, now - 86400000L);
+        return result;
     }
 
     /** 一键诊断：设备 / 网络 / 代理 / 号池 / 体检 / 最近日志，写成一段可复制文本。 */
@@ -203,14 +197,14 @@ public final class Tools {
             String proxy = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE).getString("proxy", "");
             sb.append("网络: ").append(wifi ? "Wi-Fi" : "移动网络")
                     .append(vpn ? " + VPN" : " 无 VPN").append('\n');
-            sb.append("BT 代理: ").append(proxy.length() == 0 ? "未配置" : proxy).append('\n');
+            sb.append("BT 代理: ").append(proxy.length() == 0 ? "未配置" : "已配置").append('\n');
             sb.append("仅 Wi-Fi 下载: ").append(Settings.onlyWifi(ctx) ? "开" : "关").append('\n');
 
             sb.append("\n号池: ");
             File ps = new File(ctx.getFilesDir(), "poolstatus.json");
             sb.append(readFile(ps)).append('\n');
             sb.append("体检报告(最近3轮):\n").append(HealthReport.summary(ctx, 3)).append('\n');
-            sb.append("最近日志:\n").append(tail(new File(ctx.getFilesDir(), "poolmaint.log"), 15));
+            sb.append("活跃任务数: ").append(LiveTask.RUNS.size()).append('\n');
             return sb.toString();
         } catch (Throwable t) {
             return "诊断生成失败：" + t;
@@ -239,10 +233,9 @@ public final class Tools {
             w.write("设备: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
                     + " / Android " + android.os.Build.VERSION.RELEASE + "\n");
             w.write("池状态: " + readFile(new File(ctx.getFilesDir(), "poolstatus.json")) + "\n\n");
-            w.write("==== poolmaint.log（末尾 200 行）====\n");
-            w.write(tail(new File(ctx.getFilesDir(), "poolmaint.log"), 200));
-            w.write("\n==== logcat（近期，可能被系统限制）====\n");
-            w.write(logcat(600));
+            w.write("版本: " + ver(ctx) + "\n活跃任务数: " + LiveTask.RUNS.size());
+            w.write("\n历史条数: " + TaskStore.list(ctx).size() + "\n");
+            w.write("为保护隐私，此报告不含原始请求、下载地址、文件名或系统日志。\n");
             w.flush(); w.close();
             return out.getAbsolutePath();
         } catch (Throwable t) {

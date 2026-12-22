@@ -112,7 +112,22 @@ public final class PikpakEngineV2 implements LineEngine {
         // 选文件：null=整包（取最大文件）；否则按 1-based 索引过滤
         int[] picks = Settings.selectedFiles();
         java.util.List<PikpakPick.Item> chosen = new java.util.ArrayList<PikpakPick.Item>();
-        if (picks == null) {
+        LiveTask.Run activeRun = LiveTask.cur();
+        if (activeRun != null && activeRun.selection != null) {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            java.util.List<Long> sizes = new java.util.ArrayList<>();
+            for (PikpakPick.Item item : out[0]) {
+                names.add(item.name == null ? "" : new File(item.name).getName());
+                sizes.add((long) item.size);
+            }
+            try {
+                for (int i : com.coretools.magnet.SelectedOutputs.indices(activeRun.selection, names, sizes))
+                    chosen.add(out[0].get(i));
+            } catch (IllegalArgumentException invalid) {
+                l.onError("PikPak 文件列表和选择不一致");
+                return false;
+            }
+        } else if (picks == null) {
             PikpakPick.Item pick = out[0].get(0);
             for (PikpakPick.Item it : out[0]) {
                 if (it.size > pick.size) pick = it;
@@ -213,7 +228,7 @@ public final class PikpakEngineV2 implements LineEngine {
         // 多文件：target 当目录逐个 fetch
         LiveTask.setName(chosen.size() + " 个文件");
         File dir = target;
-        if (dir.exists() && !dir.isDirectory()) dir.delete();
+        if (dir.exists() && !dir.isDirectory()) { l.onError("下载目录与文件冲突"); return false; }
         if (!dir.exists() && !dir.mkdirs()) {
             l.onError("pikpak: 建目录失败 " + dir);
             return false;
@@ -244,6 +259,10 @@ public final class PikpakEngineV2 implements LineEngine {
             doneAll[0] = base + acc[0];
         }
         try { com.coretools.magnet.TaskStore.addFiles(LiveTask.appCtx, "pikpak", dir, 0); } catch (Throwable ignore) { }
+        if (activeRun != null && activeRun.selection != null && !activeRun.allPublished()) {
+            l.onError("本地保存未完成，已保留云端文件");
+            return false;
+        }
         // 下载完成即永久删除云端文件，释放 6GB 配额让号循环复用（历史闭环结论）
         try {
             for (PikpakPick.Item it : chosen) {
@@ -284,8 +303,15 @@ public final class PikpakEngineV2 implements LineEngine {
                 boolean resume = have > 0 && code == 206;
                 if (code != 200 && code != 206) {
                     if (code == 416 && have > 0) break;
-                    l.onError("pikpak: 直链 HTTP " + code);
-                    return false;
+                    // 直链过期/失效：按 file_id 重新拿直链再试，别直接判死或死磕旧 url。
+                    String fresh = PikpakPick.refreshUrl(LiveTask.appCtx, it.id);
+                    if (fresh != null && fresh.length() > 0) {
+                        it.url = fresh;
+                        lastErr = new java.io.IOException("直链过期(HTTP " + code + ")，已刷新重试");
+                    } else {
+                        l.onError("pikpak: 直链 HTTP " + code);
+                        return false;
+                    }
                 }
                 long total = (it.size > 0) ? it.size : c.getContentLength();
                 in = c.getInputStream();
@@ -327,6 +353,11 @@ public final class PikpakEngineV2 implements LineEngine {
             } catch (Throwable t) {
                 lastErr = t;
                 Log.w(TAG, "[pikpak-v2] fetch attempt " + attempt + "/" + MAX_ATTEMPTS + " fail: " + t);
+                // 读超时/断连大概率是直链过期：刷新一次 url 再进下一轮
+                try {
+                    String fresh = PikpakPick.refreshUrl(LiveTask.appCtx, it.id);
+                    if (fresh != null && fresh.length() > 0) it.url = fresh;
+                } catch (Throwable ignore) { }
             } finally {
                 try { if (fo != null) fo.close(); } catch (Throwable ignore) { }
                 try { if (in != null) in.close(); } catch (Throwable ignore) { }

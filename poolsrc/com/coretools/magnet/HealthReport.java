@@ -48,14 +48,14 @@ public final class HealthReport {
     public static String summary(Context ctx, int rounds) {
         try {
             List<String> rows = read(new File(ctx.getFilesDir(), "health.jsonl"));
-            if (rows.isEmpty()) return "还没有体检记录，等下一轮巡检（最多 10 分钟）";
+            if (rows.isEmpty()) return "还没有体检记录，等待下一轮巡检";
             Map<String, int[]> agg = new LinkedHashMap<String, int[]>();  // line -> [轮数, 可用和, 死号和, 跳过次数]
-            int count = 0;
-            for (int i = rows.size() - 1; i >= 0 && count < rounds * 9; i--, count++) {
+            for (int i = rows.size() - 1; i >= 0; i--) {
                 JSONObject o = new JSONObject(rows.get(i));
                 String line = o.optString("line", "?");
                 int[] a = agg.get(line);
                 if (a == null) { a = new int[4]; agg.put(line, a); }
+                if (a[0] >= rounds) continue;
                 a[0]++;
                 a[1] += o.optInt("usable", 0);
                 a[2] += o.optInt("dead", 0);

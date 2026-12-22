@@ -53,7 +53,11 @@ public final class SeedrPurge {
 
     public static int purgeByName(Context ctx, String name) {
         if (name == null || name.length() < 2) return 0;
+        // 29.26：29.23 及之前的 LiveTask.name 是 URL 编码（Hell%20Yes...）→ 和云端文件夹名对不上，
+        // 下载完成 CloudPurge 跑了却删 0 个（seedr 云端残留 40MB）。这里也解码 + 双向宽松匹配。
+        name = dec(name);
         List<Map<String, String>> accs = accounts(ctx);
+        int totalAcc = 0;
         for (Map<String, String> a : accs) {
             String tok = token(a.get("email"), a.get("password"));
             if (tok == null) {
@@ -61,8 +65,18 @@ public final class SeedrPurge {
                 continue;
             }
             try {
-                String list = mp(new String[][]{
-                        {"func", "list_contents"}, {"content", "0"}, {"access_token", tok}});
+                // 29.45：list_contents 的参数原来全塞 multipart body（func/content/access_token）→
+                // 真机日志永远是 "seedr 云端 folders=0 files=0"，即使账号里明明有文件夹。
+                // 实测可用写法（Python 手工清成功）：access_token/func 放 query，body 放 content_type/content_id。
+                String list;
+                try {
+                    String lu = RES + "?access_token=" + java.net.URLEncoder.encode(tok, "UTF-8")
+                            + "&func=list_contents";
+                    list = send(lu, "POST", "content_type=folder&content_id=0", null,
+                            "application/x-www-form-urlencoded");
+                } catch (Throwable t) {
+                    list = null;
+                }
                 if (list == null) {
                     Log.w(TAG, "seedr list_contents 无响应");
                     continue;
@@ -84,13 +98,15 @@ public final class SeedrPurge {
                 n += delEach(tok, files, "file", name);
                 if (n > 0) {
                     Log.i(TAG, "seedr 删了 " + n + " 项（" + name + "）");
-                    return n;
+                    // 29.46：原来这里 return → 只清第一个命中的账号就退出。
+                    // 试提交会在多个 seedr 号上都建文件夹（换号重试），其它号就残留。
+                    totalAcc += n;
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "seedr purge " + t);
             }
         }
-        return 0;
+        return totalAcc;
     }
 
     /** 兜底：把一个账号云端的所有文件夹/文件全部删掉（下载遗留的清零）。 */
@@ -143,10 +159,29 @@ public final class SeedrPurge {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
-            String nm = o.optString("name", "");
+            String nm = dec(o.optString("name", ""));
             long id = o.optLong("id", 0);
             if (nm.length() == 0 || id <= 0) continue;
-            if (!nm.contains(name) && !name.contains(stripExt(nm))) continue;
+            String a = norm(nm), b = norm(name);
+            if (a.length() == 0 || b.length() == 0) continue;
+            // 文件名 vs 云端文件夹名：seedr 会把文件夹名截短（"…16 Yr Girl" vs 文件"…16 Yr Girlfriend…"），
+            // 所以双向 contains + 去扩展名后再比。
+            String as = norm(stripExt(nm)), bs = norm(stripExt(name));
+            boolean hit = a.contains(b) || b.contains(a) || b.contains(as) || a.contains(bs);
+            if (!hit) {
+                // 29.41：magnet dn 里空格写成 '+'（"Plan+9+from..."），云端名是空格 →
+                // 只留字母数字归一化再比，才能命中。
+                String n1 = CloudPurge.alnum(nm), n2 = CloudPurge.alnum(name);
+                if (n1.length() > 0 && n2.length() > 0
+                        && (n1.contains(n2) || n2.contains(n1))) hit = true;
+            }
+            if (!hit) {
+                // 29.35：第 18 轮（Caligari）云端文件夹名被 seedr 截断（"…1080p.BR"），
+                // 与 dn 全名互不 contains → 用等长前缀比较兜底。
+                int k = Math.min(a.length(), b.length());
+                if (k >= 16 && a.substring(0, k).equals(b.substring(0, k))) hit = true;
+            }
+            if (!hit) continue;
             String r = mp(new String[][]{
                     {"func", "delete"}, {"access_token", tok},
                     {"delete_arr", "[{\"type\":\"" + type + "\",\"id\":" + id + "}]"}});
@@ -223,6 +258,9 @@ public final class SeedrPurge {
     /** 直连 IP + SNI 手工发 HTTP/1.1，绕开被劫持的 DNS。 */
     /** 先走系统 DNS/代理（尊重 VPN 规则），失败再退回写死 IP 的直连。 */
     private static String send(String url, String method, String form, String cookie, String ctype) {
+        // 29.30：调用方传的是相对路径（/oauth_test/token.php）→ new URL 直接 MalformedURLException
+        // 回退 sendViaIp 也拿到相对路径 → "no protocol"（29.28/29.29 选路后清 seedr 试提交全失败）。
+        if (url != null && url.startsWith("/")) url = "https://" + HOST + url;
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
@@ -327,6 +365,16 @@ public final class SeedrPurge {
         } finally {
             try { if (s != null) s.close(); } catch (Throwable ignore) { }
         }
+    }
+
+    private static String dec(String s0) {
+        if (s0 == null || s0.length() == 0) return s0 == null ? "" : s0;
+        try { return java.net.URLDecoder.decode(s0.replace("+", "%2B"), "UTF-8"); }
+        catch (Throwable ignore) { return s0; }
+    }
+
+    private static String norm(String s) {
+        return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).trim();
     }
 
     private static String stripExt(String n) {

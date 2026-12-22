@@ -53,6 +53,7 @@ public final class TorboxPurge {
     public static int purgeByName(Context ctx, String name) {
         if (name == null || name.length() < 2) return 0;
         List<Map<String, String>> accs = accounts(ctx);
+        int totalAcc = 0;
         for (Map<String, String> a : accs) {
             String tok = login(a.get("email"), a.get("password"));
             if (tok == null) continue;
@@ -68,7 +69,12 @@ public final class TorboxPurge {
                     String nm = t.optString("name", "");
                     long id = t.optLong("id", 0);
                     if (nm.length() == 0 || id <= 0) continue;
-                    if (!nm.contains(name) && !name.contains(stripExt(nm))) continue;
+                    boolean hit0 = nm.contains(name) || name.contains(stripExt(nm));
+                    if (!hit0) {
+                        String n1 = CloudPurge.alnum(nm), n2 = CloudPurge.alnum(name);
+                        hit0 = n1.length() > 0 && n2.length() > 0 && (n1.contains(n2) || n2.contains(n1));
+                    }
+                    if (!hit0) continue;
                     JSONObject body = new JSONObject();
                     body.put("torrent_id", id);
                     body.put("operation", "delete");
@@ -78,12 +84,12 @@ public final class TorboxPurge {
                     Log.i(TAG, "torbox 删 torrent " + id + " (" + nm + ") ok=" + ok);
                     if (ok) n++;
                 }
-                if (n > 0) return n;
+                if (n > 0) totalAcc += n;
             } catch (Throwable t) {
                 Log.w(TAG, "torbox purge " + t);
             }
         }
-        return 0;
+        return totalAcc;
     }
 
     /** Supabase 密码登录，返回 access_token。 */

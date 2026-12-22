@@ -23,19 +23,45 @@ public final class LiveTask {
     /** 并行下载用：每个任务一份状态（主线仍是上面的静态字段，兼容 221 处旧引用）。 */
     public static final class Run {
         public final String key;
+        public final TaskSelection selection;
+        public final String directory;
+        final boolean managed;
+        public volatile boolean published;
+        volatile long lastNotification;
+        final java.util.concurrent.atomic.AtomicInteger publishedCount = new java.util.concurrent.atomic.AtomicInteger();
+        volatile boolean publishFailed;
+        public boolean allPublished() {
+            return published && !publishFailed && !cancel && (selection == null || !selection.incomplete(publishedCount.get()));
+        }
+        volatile org.json.JSONObject hud;
+        String identity;
+        volatile String attemptError;
         public volatile String magnet = "";
         public volatile String name = "";
         public volatile String line = "";
         public volatile String stage = "";
         public volatile long done, total, rate, startAt;
         public volatile boolean running, cancel, paused, finished;
+        /** 用户选“转纯 BT”：当前线路中止后直接走 ParallelBt，不再试其它云线。 */
+        public volatile boolean preferBt;
         public long lastLog;
         Run(String key, String magnet) {
+            this(key, magnet, null, null);
+        }
+        Run(String key, String magnet, TaskSelection selection, String directory) {
             this.key = key;
             this.magnet = magnet == null ? "" : magnet;
+            this.selection = selection;
+            this.directory = directory;
+            try {
+                if (selection != null && selection.names != null && selection.names.length() > 0) {
+                    sSelNames = selection.names;
+                }
+            } catch (Throwable ignore) { }
+            this.managed = selection != null;
         }
     }
-    /** 并行任务表（不含主线）。 */
+    /** 新任务表包含主卡和其他卡片；旧 DownloadService 的静态状态独立保存。 */
     public static volatile String featuredKey = "";   // UI 主卡片显示的那个 Run
     public static final java.util.concurrent.ConcurrentHashMap<String, Run> RUNS =
             new java.util.concurrent.ConcurrentHashMap<String, Run>();
@@ -73,19 +99,31 @@ public final class LiveTask {
     public static String g_sMagnet() { Run R = CUR.get(); return R != null ? R.magnet : sMagnet; }
     public static void s_sMagnet(String v) { Run R = CUR.get(); if (R != null) { R.magnet = v == null ? "" : v; return; } sMagnet = v; }
 
-    public static void pauseRun(String key) { Run r = key == null ? null : RUNS.get(key); if (r != null && !r.finished) r.paused = true; }
-    public static void resumeRun(String key) { Run r = key == null ? null : RUNS.get(key); if (r != null && !r.finished) r.paused = false; }
-    public static Run featured() { Run r = featuredKey == null ? null : RUNS.get(featuredKey); return r; }
-    /** 把 featured Run 的状态镜像到静态字段（旧的 UI 读的是静态字段）。 */
-    public static void mirrorFeatured() {
-        Run r = featured();
-        if (r == null) return;
-        running = r.running; name = r.name; line = r.line; stage = r.stage;
-        done = r.done; total = r.total; rate = r.rate;
+    public static void pauseRun(String key) { setPaused(key, true); }
+    public static void resumeRun(String key) { setPaused(key, false); }
+    private static void setPaused(String key, boolean value) {
+        Run r = key == null ? null : RUNS.get(key);
+        if (r == null || r.finished || r.cancel || r.paused == value) return;
+        r.paused = value;
+        TaskRunner.checkpoint(r);
+    }
+    public static boolean anyActive() { return running || taskSlotBusy() || !RUNS.isEmpty(); }
+    public static synchronized Run featured() {
+        Run current = featuredKey == null ? null : RUNS.get(featuredKey);
+        if (current != null && !current.finished) return current;
+        Run first = null;
+        for (Run candidate : RUNS.values()) {
+            if (!candidate.finished && (first == null || candidate.startAt < first.startAt)) first = candidate;
+        }
+        featuredKey = first == null ? "" : first.key;
+        return first;
     }
     public static void cancelRun(String key) {
         Run r = key == null ? null : RUNS.get(key);
-        if (r != null) { r.cancel = true; r.paused = false; }
+        if (r != null && !r.finished && !r.cancel) {
+            r.cancel = true; r.paused = false;
+            TaskRunner.cancelled(r);
+        }
     }
 
     /** 全局下载服务只有一份 LiveTask/live.json：禁止第二条磁力覆盖第一条。 */
@@ -133,23 +171,25 @@ public final class LiveTask {
 
     /** 引擎内部检测到取消时调用：把内存标志也置上，避免外部 ctl_cancel 被清掉后判断失效。 */
     public static void markCancelled() {
-        cancel = true;
+        Run owner = cur();
+        if (owner == null) cancel = true;
+        else if (RUNS.get(owner.key) == owner) cancelRun(owner.key);
     }
 
-    public static void requestCancel() {
-        Run R = CUR.get();
-        if (R != null) { R.cancel = true; return; }
-        Run F = featured();
-        if (F != null) { F.cancel = true; return; }
-        cancel = true;
-        android.util.Log.i("LiveTask", "requestCancel from " + Thread.currentThread().getName());
+    // 无绑定调用属于兼容服务。UI 已显式传入卡片 key，绝不猜测后台调用的目标。
+    public static void requestCancel() { markCancelled(); }
+
+    public static void requestPause() { requestPaused(true); }
+
+    public static void requestResume() { requestPaused(false); }
+
+    private static void requestPaused(boolean value) {
+        Run owner = cur();
+        if (owner == null) paused = value;
+        else if (RUNS.get(owner.key) == owner) setPaused(owner.key, value);
     }
 
-    public static void requestPause() { Run R = CUR.get(); if (R == null) R = featured(); if (R != null) { R.paused = true; return; } paused = true; }
-
-    public static void requestResume() { Run R = CUR.get(); if (R == null) R = featured(); if (R != null) { R.paused = false; return; } paused = false; }
-
-    public static boolean paused() { return paused; }
+    public static boolean paused() { return pausedNow(); }
 
     /**
      * 新任务排队时先清掉上一个任务留下的取消/暂停。
@@ -158,7 +198,10 @@ public final class LiveTask {
      */
     public static void resetForNewTask() {
         Run R = CUR.get();
-        if (R != null) { R.cancel = false; R.paused = false; R.finished = false; return; }
+        if (R != null) {
+            if (!R.managed) { R.cancel = false; R.paused = false; R.finished = false; }
+            return;
+        }
         cancel = false;
         paused = false;
         finished = false;
@@ -178,7 +221,7 @@ public final class LiveTask {
     public static void gate() {
         // 暂停/取消时先把所有在用 socket 关掉：4 线程各自带缓冲，
         // 只靠"下次 read 前检查"会多写 8~21MB，关 socket 才能立刻停。
-        if (cancelled() || pausedNow()) {
+        if (cur() == null && RUNS.isEmpty() && (cancelled() || pausedNow())) {
             abortSockets();
             try { HttpAbort.abortAll(); } catch (Throwable ignore) { }
         }
@@ -187,7 +230,7 @@ public final class LiveTask {
                 Thread.sleep(300L);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
-                break;
+                throw new Cancelled();
             }
         }
         if (cancelled()) throw new Cancelled();
@@ -242,6 +285,7 @@ public final class LiveTask {
 
     /** 关掉 SocketDownloader 里所有在用的 socket。 */
     private static void abortSockets() {
+        if (!RUNS.isEmpty()) return;
         try {
             com.coretools.magnet.engine.SocketDownloader.abortAll();
         } catch (Throwable ignore) { }
@@ -313,6 +357,8 @@ public final class LiveTask {
 
     /** 给 sweep 等兜底路径用：内存有就用内存，否则读上次持久化的线路。 */
     public static String lineOrLast() {
+        Run owner = cur();
+        if (owner != null) return owner.line;
         if (line != null && line.length() > 0) return line;
         try {
             android.content.Context c = appCtx;
@@ -329,7 +375,10 @@ public final class LiveTask {
 
     public static boolean cancelled() {
         Run R = CUR.get();
-        if (R != null) return R.cancel;
+        // 用户点了「转纯BT」：把 preferBt 也当"取消当前线"信号，
+        // 各引擎的等待循环（seedr 等转存、torbox waitCached、pikpak resolve…）都检查 cancelled()，
+        // 立刻退出当前线阻塞，execute 随后看到 preferBt 转 ParallelBt。
+        if (R != null) return R.cancel || R.preferBt;
         boolean c = cancel;
         if (!c) {
             boolean f = ctlFlag("ctl_cancel");
@@ -403,7 +452,6 @@ public final class LiveTask {
     /** 判断当前是否应处于暂停态（含外部标志）。 */
     public static boolean pausedNow() {
         Run R = CUR.get();
-        if (R == null) R = featured();
         if (R != null) return R.paused;
         return paused || ctlFlag("ctl_pause");
     }
@@ -427,6 +475,9 @@ public final class LiveTask {
 
     /** 当前任务的 magnet（进程死后用它恢复任务）。 */
     public static volatile String sMagnet = "";
+    /** 29.42：最近一个任务的选择文件名（selection.names，name\tsize 每行一条）。
+     *  云端清理线程里 ThreadLocal 没有 Run，只能从这里取来做按名兜底删除。 */
+    public static volatile String sSelNames = "";
 
     /** 持久化当前任务快照：进程被杀后 PoolService 读它重启下载（断点续传）。 */
     private static void saveLive() {
@@ -460,7 +511,7 @@ public final class LiveTask {
             PR.finished = false;
             PR.startAt = System.currentTimeMillis();
             // 并行任务：Start 不能清 cancel（取消可能在选路阶段就已下达）
-            PR.paused = false;
+            if (!PR.managed) PR.paused = false;
             PR.name = shortOf(n);
             PR.stage = "准备中";
             PR.done = 0;
@@ -688,13 +739,15 @@ public final class LiveTask {
     public static void finish() {
         Run R = CUR.get();
         if (R != null) {
+            // 托管任务由调度器在引擎退栈、发布完成后唯一收尾。一次失败仍可换线。
+            if (R.managed) return;
             R.running = false;
             R.finished = true;
             R.stage = "";
             R.done = 0;
             R.total = 0;
             R.rate = 0;
-            RUNS.remove(R.key);
+            RUNS.remove(R.key, R);
             return;
         }
         clearLive();
@@ -730,11 +783,9 @@ public final class LiveTask {
             if (appCtx != null) {
                 String ln = line;
                 String nm = name;
-                // 磁力宅不自动删：有人拿免费号登录自用，和批量注册的号不一样，不能动。
-                if (!"cilizhai".equals(ln)) {
-                    android.util.Log.i("CloudPurge", "finish 触发云端清理 line=" + ln + " name=" + nm);
-                    com.coretools.magnet.CloudPurge.purgeAsync(appCtx, ln, nm);
-                }
+                // 29.27：用户明确磁力宅刚下的文件也要自动删（之前这里刻意跳过 cilizhai）。
+                android.util.Log.i("CloudPurge", "finish 触发云端清理 line=" + ln + " name=" + nm);
+                com.coretools.magnet.CloudPurge.purgeAsync(appCtx, ln, nm);
             }
         } catch (Throwable t) {
             android.util.Log.w("CloudPurge", "finish 清理异常 " + t);

@@ -1,27 +1,86 @@
-#!/bin/bash
-set -e
-T="$1"
-cd /root/build
-python3 splice.py >/dev/null 2>&1
-cp app-final.apk app-x.apk
-zip -q -r app-x.apk assets/ >/dev/null 2>&1 || true
-cd /tmp/solib2
-zip -q -d /root/build/app-x.apk lib/arm64-v8a/libvue-native.so lib/arm64-v8a/libxl_thunder_sdk.so >/dev/null 2>&1 || true
-zip -q -r /root/build/app-x.apk lib/ >/dev/null 2>&1 || true
-cd /root/build
-rm -rf apke$T
-java -jar APKEditor.jar d -i app-x.apk -o apke$T >/dev/null
-cd apke$T
-mkdir -p smali/classes/org/magnetflow
-mv smali/classes/com/coretools/magnet smali/classes/org/magnetflow/app 2>/dev/null || true
-grep -rl "com/coretools/magnet" smali 2>/dev/null | xargs -r sed -i 's|com/coretools/magnet|org/magnetflow/app|g' || true
-grep -rl "com\.coretools\.magnet" smali 2>/dev/null | xargs -r sed -i 's|com\.coretools\.magnet|org\.magnetflow\.app|g' || true
-sed -i 's|com\.magnetscope\.flow|org.magnetflow.app|g' AndroidManifest.xml
-sed -i 's|android:versionCode="[0-9]*"|android:versionCode="266"|; s|android:versionName="[^"]*"|android:versionName="27.6"|' AndroidManifest.xml
-sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">磁流 MagnetFlow</string>|' resources/package_1/res/values/strings.xml
+#!/usr/bin/env bash
+set -euo pipefail
+usage() {
+  echo 'Usage: bash deploy.sh check [--test-only] | check-package | package | install <signed-apk>'
+  echo 'check-package verifies an unsigned temporary build without loading signing inputs.'
+  echo 'package runs tests and builds from this checkout. It never installs.'
+}
+case ${1:-} in
+  ''|-h|--help) usage; exit 0 ;;
+  check) shift; exec bash "$(dirname "${BASH_SOURCE[0]}")/scripts/check-local.sh" "$@" ;;
+  install)
+    [[ $# == 2 && -s ${2:-} && $2 == *.apk ]] || { usage >&2; exit 2; }
+    apk=$(realpath -- "$2")
+    [[ -f $apk && -s $apk.sha256 ]] || { echo 'Missing APK or package checksum' >&2; exit 1; }
+    digest=$(sha256sum -- "$apk" | cut -d' ' -f1)
+    [[ $digest == "$(<"$apk.sha256")" ]] || { echo 'APK checksum mismatch' >&2; exit 1; }
+    exec adb install -r "$apk" ;;
+  package|check-package) [[ $# == 1 ]] || { usage >&2; exit 2; }; mode=$1 ;;
+  *) usage >&2; exit 2 ;;
+esac
+cd "$(dirname "${BASH_SOURCE[0]}")"
+source scripts/check-local.sh
+JAVA=$(realpath "$JDK/bin/java")
+BUILD=$(realpath "$BUILD")
+EDITOR="$BUILD/APKEditor.jar"
+ALIGN=${MF_ZIPALIGN:-/usr/lib/android-sdk/build-tools/debian/zipalign}
+for file in "$EDITOR" "$BUILD/app-merged.apk" "$BUILD/linked3.apk"; do require_file "$file"; done
+if [[ $mode == package ]]; then
+  SIGNER="$BUILD/bt/android-14/lib/apksigner.jar"
+  KS=$(realpath "${MF_KEYSTORE:-$BUILD/ks.jks}")
+  require_file "$KS"
+  require_file "$SIGNER"
+fi
+command -v "$ALIGN"
+if [[ -n ${MF_SMALI_JAR:-} ]]; then
+  require_file "$MF_SMALI_JAR"
+  assembler=("$JAVA" -jar "$MF_SMALI_JAR")
+else
+  assembler=("${MF_SMALI_BIN:-smali}")
+  command -v "${assembler[0]}"
+fi
+check_checkout
+# Reassemble the primary DEX before APKEditor normalizes labels for legacy patches.
+"${assembler[@]}" assemble smali/smali -o "$OUT/primary.dex"
+require_file "$OUT/primary.dex"
+python3 scripts/splice.py stage "$OUT" "$BUILD"
+"$JAVA" -jar "$EDITOR" d -i "$OUT/staged.apk" -o "$OUT/decoded"
+cd "$OUT/decoded"
 python3 - <<'EOF'
+import re
+from pathlib import Path
+
+def unique(text, old, new, label):
+    if text.count(old) != 1:
+        raise SystemExit(f'{label}: expected one patch anchor, found {text.count(old)}')
+    return text.replace(old, new, 1)
+
+primary = Path('smali/classes/com/coretools/magnet')
+dest = Path('smali/classes/org/magnetflow/app')
+if not primary.is_dir() or dest.exists():
+    raise SystemExit('Unexpected primary DEX namespace')
+dest.parent.mkdir(parents=True, exist_ok=True)
+primary.rename(dest)
+for path in Path('smali').rglob('*.smali'):
+    original = path.read_text()
+    text = re.sub(r'com/coretools/magnet(?=/|;|"|$)', 'org/magnetflow/app', original)
+    text = re.sub(r'(?<![\w.])com\.coretools\.magnet(?=\.|/|"|$)', 'org.magnetflow.app', text)
+    if text != original:
+        path.write_text(text)
+strings = Path('resources/package_1/res/values/strings.xml')
+text, count = re.subn(r'<string name="app_name">[^<]*</string>', '<string name="app_name">磁流 MagnetFlow</string>', strings.read_text())
+if count != 1:
+    raise SystemExit('Unexpected app_name resource count')
+strings.write_text(text)
 s = open('AndroidManifest.xml').read()
-s = s.replace('<receiver android:name="org.magnetflow.app.PoolAlarm"\n              android:exported="false">', '<receiver android:name="org.magnetflow.app.PoolAlarm"\n              android:exported="true">')
+s = s.replace('com.magnetscope.flow', 'org.magnetflow.app')
+s = s.replace('com.coretools.magnet.', 'org.magnetflow.app.')
+if 'package="org.magnetflow.app"' not in s:
+    raise SystemExit('Unexpected manifest package')
+for attr, value in [('versionCode', '328'), ('versionName', '29.48')]:
+    s, count = re.subn(r'android:' + attr + r'="[^"]*"', 'android:' + attr + '="' + value + '"', s)
+    if count != 1:
+        raise SystemExit(f'Unexpected manifest {attr} count: {count}')
 old = '''        <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
@@ -41,8 +100,7 @@ new = '''        <action android:name="android.intent.action.MAIN" />
         <data android:mimeType="application/x-bittorrent" />
       </intent-filter>
     </activity>'''
-assert old in s
-s = s.replace(old, new, 1)
+s = unique(s, old, new, 'Launcher')
 s = s.replace('android:name="org.magnetflow.app.ui.MainActivity"\n              android:exported="true"', 'android:name="org.magnetflow.app.ui.MainActivity"\n              android:exported="true"\n              android:launchMode="singleTask"')
 open('AndroidManifest.xml','w').write(s)
 
@@ -84,47 +142,13 @@ if 'onResume' not in _s:
     _new2 = _new2.replace(' .method', '.method')
     _s = _s.replace(_anc2, _new2 + _anc2, 1)
     open(p, 'w').write(_s)
-p = 'smali/classes/org/magnetflow/app/ui/DownloadService$1.smali'
-s = open(p).read()
-s = s.replace('''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->cancelled()Z
-
-    move-result v7
-
-    if-eqz v7, :cond_1''', '''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->cancelled()Z
-
-    move-result v7
-
-    if-nez v7, :cond_1''')
-s = s.replace('''    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->isEmpty(Ljava/lang/String;)Z
-
-    move-result v7
-
-    if-nez v7, :cond_0''', '''    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->isEmpty(Ljava/lang/String;)Z
-
-    move-result v7
-
-    if-eqz v7, :cond_0''', 1)
-s = s.replace('''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->resetForNewTask()V
-
-    invoke-static {}, Lorg/magnetflow/app/RetryPlan;->attemptId()I''', '''    invoke-static {}, Lorg/magnetflow/app/LiveTask;->resetForNewTask()V
-
-    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$1;->this$0:Lorg/magnetflow/app/ui/DownloadService;
-
-    iget-object v1, p0, Lorg/magnetflow/app/ui/DownloadService$1;->val$magnet:Ljava/lang/String;
-
-    iget-object v2, p0, Lorg/magnetflow/app/ui/DownloadService$1;->val$name:Ljava/lang/String;
-
-    invoke-static {v0, v1, v2}, Lorg/magnetflow/app/RetryWatch;->start(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V
-
-    invoke-static {}, Lorg/magnetflow/app/RetryPlan;->attemptId()I''')
-open(p, 'w').write(s)
+# DownloadService logic now lives in the checked-in primary sources, not generated label rewrites.
 p = 'smali/classes/org/magnetflow/app/ui/MainActivity$5.smali'
 s = open(p).read()
 old = '''    invoke-static {v0}, Lorg/magnetflow/app/LiveTask;->start(Ljava/lang/String;)V'''
-assert old in s
-s = s.replace(old, old + '''
+s = unique(s, old, old + '''
 
-    invoke-static {v0}, Lorg/magnetflow/app/SubmitLog;->onRouteThread(Ljava/lang/String;)V''', 1)
+    invoke-static {v0}, Lorg/magnetflow/app/SubmitLog;->onRouteThread(Ljava/lang/String;)V''', 'route entry')
 old2 = '''    :catchall_0
     move-exception v0'''
 s = s.replace(old2, old2 + '''
@@ -133,8 +157,7 @@ s = s.replace(old2, old2 + '''
 old3 = '''    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
 
     .line 222'''
-assert old3 in s
-s = s.replace(old3, '''    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
+s = unique(s, old3, '''    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;
 
     const-string v2, "force"
 
@@ -142,72 +165,8 @@ s = s.replace(old3, '''    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;
 
     invoke-virtual {v1, v2, v3}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Z)Landroid/content/Intent;
 
-    .line 222''', 1)
+    .line 222''', 'route intent')
 open(p, 'w').write(s)
-p = 'smali/classes/org/magnetflow/app/ui/DownloadService$2.smali'
-s = open(p).read()
-old4='''.method public onProgress(JJD)V
-    .locals 9
-
-    invoke-static {}, Lorg/magnetflow/app/LiveTask;->gate()V'''
-new4='''.method public onProgress(JJD)V
-    .locals 9
-
-    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$2;->val$line:Ljava/lang/String;
-
-    sget-object v1, Lorg/magnetflow/app/RetryPlan;->current:Ljava/lang/String;
-
-    if-eqz v0, :guard_ok
-
-    if-nez v1, :guard_ok
-
-    invoke-virtual {v0, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
-
-    move-result v2
-
-    if-eqz v2, :guard_ok
-
-    return-void
-
-    :guard_ok
-    invoke-static {}, Lorg/magnetflow/app/LiveTask;->gate()V'''
-assert old4 in s
-s=s.replace(old4,new4,1)
-open(p,'w').write(s)
-p = 'smali/classes/org/magnetflow/app/ui/DownloadService.smali'
-s = open(p).read()
-oldA = '''    if-eqz p2, :cond_0
-
-    sget-object p2, Lorg/magnetflow/app/RetryPlan;->current:Ljava/lang/String;'''
-newA = '''    goto :cond_0
-
-    sget-object p2, Lorg/magnetflow/app/RetryPlan;->current:Ljava/lang/String;'''
-assert oldA in s
-s = s.replace(oldA, newA, 1)
-oldB = '''    :cond_9
-    if-nez p1, :cond_a
-
-    const-string p1, "\\u4e0b\\u8f7d\\u5931\\u8d25"'''
-newB = '''    :cond_9
-    if-nez p1, :cond_a
-
-    const-string v0, "DlSvc"
-    invoke-static {v0, p2}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
-
-    const-string p1, "\\u4e0b\\u8f7d\\u5931\\u8d25"'''
-assert oldB in s, 'B anchor not found'
-s = s.replace(oldB, newB, 1)
-open(p,'w').write(s)
-p = 'smali/classes/org/magnetflow/app/ui/DownloadService$1.smali'
-ss = open(p).read()
-_a = '    invoke-static {v4}, Lorg/magnetflow/app/RetryPlan;->logInitialLine(Ljava/lang/String;)V'
-if ss.count(_a) == 1 and 'RetryPlan;->setCurrent(Ljava/lang/String;)V' not in ss.split(_a)[0][-200:]:
-    ss = ss.replace(_a, '    invoke-static {v4}, Lorg/magnetflow/app/RetryPlan;->setCurrent(Ljava/lang/String;)V\n\n' + _a, 1)
-_b = '    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->logInitialLine(Ljava/lang/String;)V'
-_j = ss.rfind(_b)
-if _j > 0:
-    ss = ss[:_j] + '    invoke-static {v6}, Lorg/magnetflow/app/RetryPlan;->setCurrent(Ljava/lang/String;)V\n\n' + ss[_j:]
-open(p, 'w').write(ss)
 p = 'smali/classes/org/magnetflow/app/engine/MagnetRouter.smali'
 s0 = open(p).read()
 if '"xunlei"' not in s0:
@@ -255,22 +214,19 @@ if '"xunlei"' not in s0:
 
     .line 21
     filled-new-array/range {v0 .. v8}, [Ljava/lang/String;'''
-    assert o in s0, 'MagnetRouter clinit anchor not found'
-    s0 = s0.replace(o, n, 1)
+    s0 = unique(s0, o, n, 'router clinit')
     open(p, 'w').write(s0)
     print('MagnetRouter +xunlei')
 p = 'smali/classes/org/magnetflow/app/ui/MainActivity.smali'
 s0 = open(p).read()
 if 'XunleiEngine' not in s0:
     a0 = '    const/16 v2, 0x8\n\n    new-array v3, v2, [Lorg/magnetflow/app/engine/LineEngine;'
-    if a0 in s0:
-        s0 = s0.replace(a0, '    const/16 v2, 0x9\n\n    new-array v3, v2, [Lorg/magnetflow/app/engine/LineEngine;', 1)
+    s0 = unique(s0, a0, '    const/16 v2, 0x9\n\n    new-array v3, v2, [Lorg/magnetflow/app/engine/LineEngine;', 'engine count')
     a1 = '    const/4 v6, 0x7\n\n    aput-object v4, v3, v6\n\n    .line 167'
     n1 = '    const/4 v6, 0x7\n\n    aput-object v4, v3, v6\n\n    new-instance v4, Lorg/magnetflow/app/line/XunleiEngine;\n\n    invoke-direct {v4}, Lorg/magnetflow/app/line/XunleiEngine;-><init>()V\n\n    const/16 v6, 0x8\n\n    aput-object v4, v3, v6\n\n    .line 167'
-    if a1 in s0:
-        s0 = s0.replace(a1, n1, 1)
-        open(p, 'w').write(s0)
-        print('MainActivity +XunleiEngine')
+    s0 = unique(s0, a1, n1, 'engine registration')
+    open(p, 'w').write(s0)
+    print('MainActivity +XunleiEngine')
 
 p = 'smali/classes3/com/coretools/magnet/line/XunleiEngine.smali'
 s0 = open(p).read()
@@ -288,26 +244,6 @@ if a0 in s0:
     s0 = s0.replace(a0, '    const/16 v2, 0x9\n\n    invoke-static {v1, v2}, Ljava/lang/Math;->min(II)I', 1)
     open(p, 'w').write(s0)
     print('probeAll cap 9')
-p = 'smali/classes/org/magnetflow/app/ui/DownloadService$2.smali'
-s0 = open(p).read()
-o = """    invoke-static/range {v0 .. v6}, Lorg/magnetflow/app/LiveTask;->progress(Ljava/lang/String;JJJ)V
-
-    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$2;->this$0:Lorg/magnetflow/app/ui/DownloadService;
-
-    const-wide/16 v7, 0x0
-"""
-n = """    invoke-static/range {v0 .. v6}, Lorg/magnetflow/app/LiveTask;->progress(Ljava/lang/String;JJJ)V
-
-    iget-object v0, p0, Lorg/magnetflow/app/ui/DownloadService$2;->this$0:Lorg/magnetflow/app/ui/DownloadService;
-
-    goto :cond_0
-
-    const-wide/16 v7, 0x0
-"""
-if o in s0 and 'goto :cond_0' not in s0:
-    s0 = s0.replace(o, n, 1)
-    open(p, 'w').write(s0)
-    print('DownloadService$2 premature-finish disabled')
 p = 'smali/classes/org/magnetflow/app/engine/MagnetRouter.smali'
 s0 = open(p).read()
 o = """    sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/concurrent/TimeUnit;
@@ -321,9 +257,13 @@ n = """    sget-object v3, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/c
 
     invoke-interface {v2, v4, v5, v3}, Ljava/util/concurrent/Future;->get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;"""
 if o in s0:
-    s0 = s0.replace(o, n, 1)
+    s0 = unique(s0, o, n, 'probe timeout')
     open(p, 'w').write(s0)
-    print('probeAll timeout 8s -> 25s (torbox probe was timing out)')
+    print('Normalize probe timeout before applying the checkout cancellation patch')
+# deploy_patch_probeall.py also installs cancellation hooks; its legacy timeout
+# substitution is global. Refuse to run if another instruction could match it.
+if s0.count(n) != 1 or s0.count('const-wide/16 v4, 0x2d') != 1:
+    raise SystemExit('Ambiguous probe timeout; review the router patch')
 p = 'smali/classes/org/magnetflow/app/line/TorboxEngine.smali'
 s0 = open(p).read()
 o = """    .line 128
@@ -352,56 +292,30 @@ if o in s0 and 'probe 逐号 checkActiveCred' not in s0:
     s0 = s0.replace(o, n, 1)
     open(p, 'w').write(s0)
     print('TorboxEngine.probe -> instant hit')
-p = 'smali/classes/org/magnetflow/app/ui/DownloadService.smali'
-s0 = open(p).read()
-o1 = """    const/4 v0, 0x2
-
-    return v0
-
-    :cond_0"""
-n1 = """    invoke-direct {p0}, Lorg/magnetflow/app/ui/DownloadService;->buildNotification()Landroid/app/Notification;
-
-    move-result-object v0
-
-    const/4 v1, 0x1
-
-    invoke-virtual {p0, v1, v0}, Lorg/magnetflow/app/ui/DownloadService;->startForeground(ILandroid/app/Notification;)V
-
-    const/4 v0, 0x2
-
-    return v0
-
-    :cond_0"""
-if o1 in s0 and 'ctl_cancel' in s0:
-    s0 = s0.replace(o1, n1, 1)
-    print('DownloadService ctl_cancel early-return startForeground')
-o2 = """    :cond_9
-    :goto_7
-    invoke-virtual {p0}, Lorg/magnetflow/app/ui/DownloadService;->stopSelf()V"""
-n2 = """    :cond_9
-    :goto_7
-    invoke-direct {p0}, Lorg/magnetflow/app/ui/DownloadService;->buildNotification()Landroid/app/Notification;
-
-    move-result-object v0
-
-    const/4 v1, 0x1
-
-    invoke-virtual {p0, v1, v0}, Lorg/magnetflow/app/ui/DownloadService;->startForeground(ILandroid/app/Notification;)V
-
-    invoke-virtual {p0}, Lorg/magnetflow/app/ui/DownloadService;->stopSelf()V"""
-if o2 in s0:
-    s0 = s0.replace(o2, n2, 1)
-    print('DownloadService empty-magnet early-return startForeground')
-open(p, 'w').write(s0)
 print('patches ok')
 EOF
-python3 /root/build/sockdl_patch.py
-python3 /root/build/tbreg_patch.py
-python3 /root/build/probeall_patch.py
-python3 /root/build/lt_access_patch.py
-cd /root/build
-java -jar APKEditor.jar b -i apke$T -o mg$T.apk 2>&1 | tail -1
-/usr/lib/android-sdk/build-tools/debian/zipalign -f 4 mg$T.apk mg$T-aligned.apk
-java -jar bt/android-14/lib/apksigner.jar sign --ks ks.jks --ks-pass pass:android --key-pass pass:android --ks-key-alias android --out mg$T-final.apk mg$T-aligned.apk 2>&1 | tail -1
-cp mg$T-final.apk /sdcard/Download/MagnetFlow.apk
-ash "cp /sdcard/Download/MagnetFlow.apk /data/local/tmp/mg$T.apk && pm install -r -d /data/local/tmp/mg$T.apk 2>&1 | tail -1"
+# The long probe patch includes both timeout and cancellation. Do not run the shorter copy first.
+for patch in sockdl_patch.py tbreg_patch.py deploy_patch_probeall.py lt_access_patch.py; do
+  python3 "$ROOT/$patch"
+done
+python3 "$ROOT/scripts/splice.py" patches "$OUT"
+cd "$ROOT"
+"$JAVA" -jar "$EDITOR" b -i "$OUT/decoded" -o "$OUT/unsigned.apk"
+"$ALIGN" -p -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
+"$ALIGN" -c -p 4 "$OUT/aligned.apk"
+python3 scripts/splice.py verify "$OUT" "$OUT/aligned.apk"
+if [[ $mode == check-package ]]; then
+  echo "Unsigned package verified (not installed): $OUT/aligned.apk"
+  exit 0
+fi
+apk="$OUT/MagnetFlow-29.48.apk"
+# No passwords in argv. Without environment variables apksigner prompts interactively.
+sign=(--ks "$KS" --ks-key-alias "${MF_KEY_ALIAS:-android}")
+if [[ -n ${MF_STORE_PASS:-} ]]; then sign+=(--ks-pass env:MF_STORE_PASS); fi
+if [[ -n ${MF_KEY_PASS:-} ]]; then sign+=(--key-pass env:MF_KEY_PASS); fi
+"$JAVA" -jar "$SIGNER" sign "${sign[@]}" --out "$apk" "$OUT/aligned.apk"
+"$JAVA" -jar "$SIGNER" verify --verbose "$apk"
+"$ALIGN" -c -p 4 "$apk"
+python3 scripts/splice.py verify "$OUT" "$apk"
+sha256sum -- "$apk" | cut -d' ' -f1 > "$apk.sha256"
+echo "Verified APK (not installed): $apk"

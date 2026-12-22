@@ -30,27 +30,38 @@ public final class MagnetPreview {
 
     private MagnetPreview() { }
 
-    public static void start(final Context ctx, final String magnetOrHash, final Listener l) {
-        SubmitLog.log("MagnetPreview.start " + SubmitLog.shortOf(magnetOrHash));
-        final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
-        final Listener once = new Listener() {
+    private static Listener branch(final PreviewGate gate, final PreviewGate.Source source, final Listener l) {
+        return new Listener() {
             public void onStage(String s) {
-                if (!done.get()) { try { l.onStage(s); } catch (Throwable ignore) { } }
+                if (!gate.done()) { try { l.onStage(s); } catch (Throwable ignore) { } }
             }
             public void onFiles(java.util.List<Item> f) {
-                if (done.compareAndSet(false, true)) {
-                    SubmitLog.log("preview first-win n=" + (f == null ? -1 : f.size()));
+                if (f == null || f.isEmpty()) { onError("empty"); return; }
+                if (gate.win(source)) {
+                    SubmitLog.log("preview first-win source=" + source + " n=" + f.size());
                     try { l.onFiles(f); } catch (Throwable ignore) { } }
             }
             public void onError(String e) {
-                if (done.compareAndSet(false, true)) {
-                    try { l.onError(e); } catch (Throwable ignore) { } }
+                if (gate.miss(source)) {
+                    try { l.onError("各解析来源均未获得文件列表，请稍后重试"); } catch (Throwable ignore) { } }
             }
         };
+    }
+
+    public static void start(final Context ctx, final String magnetOrHash, final Listener l) {
+        SubmitLog.log("MagnetPreview.start " + SubmitLog.shortOf(magnetOrHash));
         final String hex0 = hexOfStatic(magnetOrHash);
-        // 三路并行竞速：HTTP 缓存站 / 迅雷云解析 / DHT（以前串行，最坏要 18s+ 才轮到 DHT）
+        final PreviewGate gate = new PreviewGate(hex0 != null);
+        Thread timeout = new Thread(new Runnable() { public void run() {
+            try {
+                if (gate.timeout(50000L)) l.onError("解析超时，未获得文件列表，请稍后重试");
+            } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        }}, "pv-deadline");
+        timeout.setDaemon(true);
+        timeout.start();
         if (hex0 != null) {
             new Thread(new Runnable() { public void run() {
+                Listener once = branch(gate, PreviewGate.Source.CACHE, l);
                 try {
                     java.util.List<Item> fs = TorrentCache.listFiles(hex0, true);
                     if (fs != null && !fs.isEmpty()) {
@@ -58,10 +69,11 @@ public final class MagnetPreview {
                         SubmitLog.log("preview path1 itorrents hit n=" + fs.size());
                         once.onFiles(fs);
                     } else SubmitLog.log("preview path1 miss");
-                } catch (Throwable ignore) { }
+                } catch (Throwable ignore) { } finally { once.onError("cache"); }
             }}, "pv-cache").start();
         }
         new Thread(new Runnable() { public void run() {
+            Listener once = branch(gate, PreviewGate.Source.XUNLEI, l);
             try {
                 java.util.List<Item> fs = com.coretools.magnet.line.XunleiEngine
                         .magnetFiles(ctx, magnetOrHash);
@@ -70,27 +82,29 @@ public final class MagnetPreview {
                     SubmitLog.log("preview path2 xunlei hit n=" + fs.size());
                     once.onFiles(fs);
                 } else SubmitLog.log("preview path2 miss");
-            } catch (Throwable ignore) { }
+            } catch (Throwable ignore) { } finally { once.onError("xunlei"); }
         }}, "pv-xunlei").start();
         // 路 5：TeraBox query_magnetinfo（纯查询，不提交离线、不占空间）
         new Thread(new Runnable() { public void run() {
+            Listener once = branch(gate, PreviewGate.Source.TERABOX, l);
             try {
                 java.util.List<Item> fs = com.coretools.magnet.line.TeraboxEngine.previewFiles(magnetOrHash);
                 if (fs != null && !fs.isEmpty()) {
                     SubmitLog.log("preview path5 terabox hit n=" + fs.size());
                     once.onFiles(fs);
                 } else SubmitLog.log("preview path5 terabox miss");
-            } catch (Throwable ignore) { }
+            } catch (Throwable ignore) { } finally { once.onError("terabox"); }
         }}, "pv-terabox").start();
         // 路 4：PikPak 云端解析（纯 HTTP；DHT/UDP 被网络掐掉时的兜底）
         new Thread(new Runnable() { public void run() {
             try { Thread.sleep(4000); } catch (Throwable ignore) { }
-            if (done.get()) return;
+            if (gate.done()) return;
+            final Listener once = branch(gate, PreviewGate.Source.PIKPAK, l);
             try {
                 PikpakPick.resolve(ctx, magnetOrHash, new PikpakPick.Listener() {
                     public void onStage(String s) { once.onStage(s); }
                     public void onFiles(java.util.List<PikpakPick.Item> fs) {
-                        if (fs == null || fs.isEmpty()) return;
+                        if (fs == null || fs.isEmpty()) { once.onError("empty"); return; }
                         java.util.ArrayList<Item> out = new java.util.ArrayList<Item>();
                         for (PikpakPick.Item it : fs) {
                             Item m = new Item();
@@ -101,11 +115,11 @@ public final class MagnetPreview {
                         SubmitLog.log("preview path4 pikpak hit n=" + out.size());
                         once.onFiles(out);
                     }
-                    public void onError(String e) { SubmitLog.log("preview path4 pikpak miss " + e); }
+                    public void onError(String e) { once.onError(e); }
                 });
-            } catch (Throwable ignore) { }
+            } catch (Throwable ignore) { once.onError("pikpak"); }
         }}, "pv-pikpak").start();
-        dhtRun(ctx, magnetOrHash, once);
+        dhtRun(ctx, magnetOrHash, branch(gate, PreviewGate.Source.DHT, l));
     }
 
     /** 只算 infohash（40 位 hex），失败返回 null。 */
