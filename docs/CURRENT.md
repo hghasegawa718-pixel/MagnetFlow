@@ -361,3 +361,14 @@ bash scripts/check-package-local.sh
   - 正式下载：`bt poll done=276445467/276445467 speed=10.36MB/s status=2`，完成后 `computed gcid=08E6… cid=657F…` 并回填 `trial_map`。
   - 新种子 Sintel（08ADA5…5A10，无本地映射）：`WkFingerprint …#5 -> 5407…AFA82 / 1430…0F12 size=129241752` → trial key → `setAccelerateToken -> 9000`（该种子本身做种少，探测 40960 字节无增长）。
 - 前置条件：设备上 `files/wk_api.txt` 需有悟空账号三行凭据（uid/token/access-token）。
+
+## Round26（30.09–30.10 完全匿名免登录：WkFingerprint 自动 randomRegister→randomLogin）
+- 新增匿名开户：GET `http://app.1foo.com/api/user/randomRegister` → code；POST `/api/user/randomLogin`（form `code=`）→ `UserInfo{id,token,access_token}`。
+  - 该组用户接口头：`appid=1666533323` / `udid`（32 位随机）/ `time`（秒）/ `sign`=AES-256-CBC(udid+time+"0FDA9D0274822C6E0284971446965AA3")（与 PaidMagnetApi 同一把 ENC_KEY/IV）——sign 用本地 AES 复刻，不再依赖 SecurityJNI.nativeEncrypt。
+- `WkFingerprint`：`wk_api.txt` 不存在 → 自动开户并写三行凭据；fingerprint 返回 `4005` 或 `400 登录信息错误 err001` → 自动重新匿名开户再重试；504（SHub 超时）再试一次。
+- 真机实测（30.09，先删 wk_api.txt）：
+  - `WkFingerprint: 匿名账号已自动开户 uid=12247570 (randomRegister→randomLogin)`
+  - `fingerprint 08ADA5…5A10#5 -> 540717…AFA82 / 14306A…0F12 size=129241752` → XunleiTrial 拿到 `getTrialKey=9ACCD6…` → `setAccelerateToken -> 9000`
+- 真机实测（30.10，wk_api.txt 写坏凭据）：
+  - `凭据失效，重新匿名开户 {"code":400,"msg":"登录信息错误","desc":"err001"}` → `匿名账号已自动开户 uid=12247579` → `fingerprint …#0 -> 50E0…B299 / 15A0…563D size=1652`。
+- ⇒ 用户零操作：不登录、不注册、不填 token；联网即自动生成匿名随机账号并自动续期。
