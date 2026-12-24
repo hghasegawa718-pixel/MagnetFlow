@@ -1439,7 +1439,25 @@ final class LineTrial {
                             Class<?> bic = Class.forName("com.xunlei.downloadlib.parameter.BtIndexSet");
                             Object bi = bic.newInstance();
                             java.lang.reflect.Field fld = bic.getField("mIndexSet");
-                            fld.set(bi, new int[]{0, 2});
+                            int[] excl = new int[]{0, 2};
+                            try {
+                                byte[] rawT = TorrentFile.readAll(new java.io.FileInputStream(torFile));
+                                TorrentFile.Info tfi = TorrentFile.parse(rawT);
+                                int nf = tfi.files.size();
+                                if (nf > 0) {
+                                    int big = 0; long bs = -1;
+                                    for (int i = 0; i < nf; i++) {
+                                        long sz = tfi.files.get(i).size;
+                                        if (sz > bs) { bs = sz; big = i; }
+                                    }
+                                    int[] ex = new int[Math.max(0, nf - 1)];
+                                    int kk = 0;
+                                    for (int i = 0; i < nf; i++) if (i != big) ex[kk++] = i;
+                                    excl = ex;
+                                    Log.i("LineTrial", "xunlei pick largest idx=" + big + " size=" + bs + " of " + nf);
+                                }
+                            } catch (Throwable t7) { Log.i("LineTrial", "xunlei torrent parse err " + t7); }
+                            fld.set(bi, excl);
                             Object dr = loader.getClass().getMethod("deselectBtSubTask",
                                     long.class, bic).invoke(loader, tid2, bi);
                             Log.i("LineTrial", "xunlei deselectBtSubTask -> " + dr);

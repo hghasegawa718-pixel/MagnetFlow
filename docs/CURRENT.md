@@ -196,7 +196,7 @@ bash scripts/check-package-local.sh
 | [MaintenanceTest](../tests/MaintenanceTest.java) | 备份冲突、HTTP 状态、脱敏、活跃保护和零字节临时项 |
 | [TaskIsolationTest](../tests/integration/TaskIsolationTest.java) | 使用已编译业务类，验证并发选择、子线程继承、旧服务控制隔离、取消、主卡补位；完整编译时运行，不打入 DEX |
 
-**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 29.88/368（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
+**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 29.89/369（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
 
 <a id="evidence"></a>
 ## 6. 本机验证记录 · 2026-12-21（28.5/275 构建）
@@ -318,3 +318,9 @@ bash scripts/check-package-local.sh
 - **Round19（推翻 Round14 结论：加速 token 不是必需的，薄荷依赖可全部去掉）**。停掉 mint_token_daemon 并把 `/data/data/org.magnetflow.app/files/acc_token.txt` 移走（`acc_token.bak`）后跑 29.87：日志 `xunlei 无可用加速 token（acc_token.txt 缺失/过期），跳过`，试提交仍 `btBytes=85728992 alive=true`，下载 19:13→19:16:42 `done=276134947/276134947`，速度 1.08–8.55MB/s（多数 3–5MB/s），`/sdcard/Download/CoreTools/Big Buck Bunny.mp4` md5 `babbe51b47146187a66632daa791484b`，tasks.jsonl `"source":"xunlei","ts":1798111002468`；此时薄荷已 force-stop、守护已停。⇒ 真正起作用的是 **29.84–29.85 的调用序列 + init 参数对齐**（createBtTask(tor,dir,3,1,1) → deselectBtSubTask → setTaskLxState(0,1) → setDownloadTaskOrigin → setOriginUserAgent → startTask；init 用 8.46.0.1033 / peer E4B75A1BF8E4576V / guid ce727468… / setUserId(0)），`setAccelerateToken` 只是锦上添花，没有也行。**MagnetFlow 现在不需要薄荷、不需要 frida、不需要外部脚本，本地自足即可 MB/s 下完。** 薄荷抓着的那套（换 peerid 领 token）可整体作废。
 
 - **Round20（正式落地自足版 29.88：去掉 acc_token 全部代码）**。删掉 `XunleiEngine.accelerateToken()`/`LineTrial` 里 setAccelerateToken 的读取分支（不再读 acc_token.txt，也不再调 setAccelerateToken）。29.88 安装后无 token、薄荷未运行、守护已停：19:19 trial `btBytes=97651449 alive=true` → 19:22:34 `done=276134947/276134947 speed=4.50MB/s status=2`，md5 `babbe51b47146187a66632daa791484b`。⇒ **MagnetFlow 单机自足：不依赖薄荷、不依赖 frida、不需要 root/脚本，装 APK 就能 MB/s 下完**。薄荷侧那套（换 peerid 领 token）全部作废（脚本保留仅供研究）。
+
+- **Round21（新电影磁力 × 全线路测速选优，29.89）**：从 apibay `q.php?q=dune&cat=201` 取 `Dune.2021.WEBRip.x264-SHITBOX`（info_hash `42575F8254D0690DA5ED733DF46B0398F538842D`，21 做种，1.45GB，4 个文件）。
+  - 29.88 第一次跑：`LineTrial.xunlei` 里 `deselectBtSubTask` 沿用了 BBB 的硬编码 `{0,2}` → 选中的是 2806 字节的小文件（`bt probe fs=2806`），试提交虽 alive 但只测了小文件速度 → 需修。
+  - **29.89 修复**：`LineTrial.xunlei` 现在解析 .torrent 找最大文件（日志 `xunlei pick largest idx=0 size=1521304539 of 4`），反选其余文件。
+  - 29.89 实测（19:40:04 开始）：9 条线全探 `bt webseed p2sp xunlei pikpak terabox torbox seedr cilizhai`；`cand xunlei bps=232630`、`seedr bps=1331449`、`cilizhai bps=3883506`，其余 0；`RouteSel2: drop detail` 里 webseed 被丢弃、`decide ... kept=8 dropped=1 picked=cilizhai in 103803ms`、`TaskRunner: picked=cilizhai`，随后 cilizhai 开始下载（其后续有 502 range 降级，另说）。
+  - ⇒ xunlei 线与云端线一起测速、按实测 bps 正确选优（这里选到 3.88MB/s 的 cilizhai，xunlei 232KB/s 未当选）。xunlei 这条内容上确实比云端慢，但链路正常。
