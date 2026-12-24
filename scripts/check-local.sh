@@ -44,7 +44,7 @@ check_checkout() {
   mkdir "$OUT/main" "$OUT/dex"
   "$JDK/bin/javac" --release 8 -encoding UTF-8 -proc:none \
     -cp "$BUILD/android-all.jar:refcls:$LIBS/onnxruntime-classes.jar:$LIBS/webkit-classes.jar:$JSON" \
-    -d "$OUT/main" "$P"/*.java "$P"/line/*.java
+    -d "$OUT/main" "$P"/*.java "$P"/line/*.java "$ROOT/poolsrc/com/android/providers/downloads/DownloadHttpHelper.java"
   # Run against the real compiled task classes. Keep harness classes out of the DEX.
   local runtime="$OUT/main:$JSON:$BUILD/android-all.jar:refcls"
   "$JDK/bin/javac" --release 8 -encoding UTF-8 -proc:none -cp "$runtime" \
@@ -52,7 +52,7 @@ check_checkout() {
   "$JDK/bin/java" -ea -Djava.io.tmpdir="$OUT/fixtures" -cp "$runtime:$OUT/test" com.coretools.magnet.TaskIsolationTest
   "$JDK/bin/java" -Xmx850m -cp "$d8" com.android.tools.r8.D8 \
     --min-api 21 --lib "$JDK" --lib "$BUILD/android-all.jar" --lib refcls --output "$OUT/dex" \
-    "$OUT/main/com/coretools/magnet/"*.class "$OUT/main/com/coretools/magnet/line/"*.class
+    "$OUT/main/com/coretools/magnet/"*.class "$OUT/main/com/coretools/magnet/line/"*.class "$OUT/main/com/android/providers/downloads/"*.class
   require_file "$OUT/dex/classes.dex"
   [[ ! -e $OUT/dex/classes2.dex ]] || { echo 'Unexpected multidex business output' >&2; exit 1; }
   python3 "$ROOT/scripts/splice.py" business "$OUT"

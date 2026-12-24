@@ -77,7 +77,7 @@ s = s.replace('com.magnetscope.flow', 'org.magnetflow.app')
 s = s.replace('com.coretools.magnet.', 'org.magnetflow.app.')
 if 'package="org.magnetflow.app"' not in s:
     raise SystemExit('Unexpected manifest package')
-for attr, value in [('versionCode', '369'), ('versionName', '29.89')]:
+for attr, value in [('versionCode', '383'), ('versionName', '30.03')]:
     s, count = re.subn(r'android:' + attr + r'="[^"]*"', 'android:' + attr + '="' + value + '"', s)
     if count != 1:
         raise SystemExit(f'Unexpected manifest {attr} count: {count}')
@@ -332,7 +332,7 @@ if [[ $mode == check-package ]]; then
   echo "Unsigned package verified (not installed): $OUT/aligned.apk"
   exit 0
 fi
-apk="$OUT/MagnetFlow-29.89.apk"
+apk="$OUT/MagnetFlow-30.03.apk"
 # No passwords in argv. Without environment variables apksigner prompts interactively.
 sign=(--ks "$KS" --ks-key-alias "${MF_KEY_ALIAS:-android}")
 if [[ -n ${MF_STORE_PASS:-} ]]; then sign+=(--ks-pass env:MF_STORE_PASS); fi

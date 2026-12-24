@@ -8,4 +8,6 @@ public class XLTaskInfo {
     public int mAddedHighSourceState;
     public int mAdditionalResCount;
     public int mDownloadFileCount;
+    public String mGcid;
+    public String mCid;
 }

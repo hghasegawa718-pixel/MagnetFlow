@@ -196,7 +196,7 @@ bash scripts/check-package-local.sh
 | [MaintenanceTest](../tests/MaintenanceTest.java) | 备份冲突、HTTP 状态、脱敏、活跃保护和零字节临时项 |
 | [TaskIsolationTest](../tests/integration/TaskIsolationTest.java) | 使用已编译业务类，验证并发选择、子线程继承、旧服务控制隔离、取消、主卡补位；完整编译时运行，不打入 DEX |
 
-**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 29.89/369（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
+**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 30.03/383（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
 
 <a id="evidence"></a>
 ## 6. 本机验证记录 · 2026-12-21（28.5/275 构建）
@@ -324,3 +324,10 @@ bash scripts/check-package-local.sh
   - **29.89 修复**：`LineTrial.xunlei` 现在解析 .torrent 找最大文件（日志 `xunlei pick largest idx=0 size=1521304539 of 4`），反选其余文件。
   - 29.89 实测（19:40:04 开始）：9 条线全探 `bt webseed p2sp xunlei pikpak terabox torbox seedr cilizhai`；`cand xunlei bps=232630`、`seedr bps=1331449`、`cilizhai bps=3883506`，其余 0；`RouteSel2: drop detail` 里 webseed 被丢弃、`decide ... kept=8 dropped=1 picked=cilizhai in 103803ms`、`TaskRunner: picked=cilizhai`，随后 cilizhai 开始下载（其后续有 502 range 降级，另说）。
   - ⇒ xunlei 线与云端线一起测速、按实测 bps 正确选优（这里选到 3.88MB/s 的 cilizhai，xunlei 232KB/s 未当选）。xunlei 这条内容上确实比云端慢，但链路正常。
+
+## Round22（免登录试用加速打通，30.00–30.03）
+- 29.98：MagnetFlow 缺 `com/android/providers/downloads/DownloadHttpHelper`（XlManager 报 NoClassDefFoundError）。补 `DownloadHttpHelper`（Request.post/url/contentByte/header/exec → Response.body → Response$Body.bytes，HttpURLConnection 实现，Body 必须嵌在 Response 里）并加入 D8 输入；App 内反射调 `XlManager.getTrialKey → commitTrialKey → speedup_v10` 成功：`getTrialKey=AD42BF20CEF39778257898BB7BAC0575 seq=5`、`commit len=484`、`speedup token len=840`（RS256，user_id=0，免登录）。
+- 29.99/30.00：新增 `line.XunleiTrial`，`XunleiEngine` BT 轮询里 gcid 有效（`XLTaskInfo.mGcid` 40 位且非全 0）或 `files/trial_map.txt`（`hash|gcid|cid|name|size|index`）回退时，取 token 并 `XLLoader.setAccelerateToken(taskId,1,taskId,2,token)`。
+  实测 BBB（gcid 08E6…139D，cid 657F…B7A3）：22:40:25 `commit len=484`/`speedup token len=840`/`setAccelerateToken -> 9000`，22:41:34 `done=276445467/276445467 speed=13.00MB/s status=2`，md5 `babbe51b47146187a66632daa791484b`。
+- 30.01/30.02：改 `files/Identify.txt` 的 peerid 与 `files/device_profile.txt` 的 guid → 新 `getTrialKey=A39652F8…`（换指纹刷新）；随机 16 位 peer_id + 32 位 hex guid 也能拿到新 `getTrialKey=6C15AB52…`、token 820。
+- 30.03：`XunleiTrial.token` 默认每次随机 peer_id/guid（`overridePeer/overrideGuid` 优先），实测 `getTrialKey=D0F5B308…` → commit len=484 → token len=820。⇒ 免登录、不限次（每次新指纹）。

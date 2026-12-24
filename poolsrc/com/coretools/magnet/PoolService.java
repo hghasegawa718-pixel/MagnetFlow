@@ -24,6 +24,8 @@ public final class PoolService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        probePeerId();
+        new Thread(new Runnable() { public void run() { probeTrial(); } }).start();
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null && nm.getNotificationChannel(CH) == null) {
@@ -32,6 +34,39 @@ public final class PoolService extends Service {
                 c.setSound(null, null);
                 nm.createNotificationChannel(c);
             }
+        }
+    }
+
+    private void probePeerId() {
+        try {
+            Class<?> u = Class.forName("com.xunlei.downloadlib.android.XLUtil");
+            String pid = (String) u.getMethod("getPeerid", android.content.Context.class).invoke(null, this);
+            Object gi = u.getMethod("generateGuid", android.content.Context.class).invoke(null, this);
+            String g = null;
+            if (gi != null) g = (String) gi.getClass().getField("mGuid").get(gi);
+            android.util.Log.i("XdUtil", "peer_id=" + pid + " guid=" + g);
+        } catch (Throwable t) {
+            android.util.Log.w("XdUtil", "probePeerId err " + t);
+        }
+    }
+
+    private void probeTrial() {
+        try {
+            java.util.Random rr = new java.util.Random();
+            String abc = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            StringBuilder pp = new StringBuilder();
+            for (int i = 0; i < 16; i++) pp.append(abc.charAt(rr.nextInt(36)));
+            StringBuilder gg = new StringBuilder();
+            for (int i = 0; i < 32; i++) gg.append("0123456789abcdef".charAt(rr.nextInt(16)));
+            com.coretools.magnet.line.XunleiTrial.overridePeer = pp.toString();
+            com.coretools.magnet.line.XunleiTrial.overrideGuid = gg.toString();
+            android.util.Log.i("XlProbe", "rand id peer=" + pp + " guid=" + gg);
+            String tk = com.coretools.magnet.line.XunleiTrial.token(this,
+                    "Big Buck Bunny.mp4", "DD8255ECDC7CA55FB0BBF81323D87062DB1F6D1C", 1, 276134947L,
+                    "08E60499A3A973621FB29F1E0A773B74F815139D", "657FDCE1CACB77AA885C7672623F0DAFB3ECB7A3");
+            android.util.Log.i("XlProbe", "token len=" + (tk == null ? "null" : tk.length()));
+        } catch (Throwable t) {
+            android.util.Log.w("XlProbe", "probeTrial err " + t, t);
         }
     }
 

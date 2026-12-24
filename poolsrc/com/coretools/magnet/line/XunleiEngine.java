@@ -327,7 +327,8 @@ public final class XunleiEngine implements LineEngine {
                 }
                 if (idle % 5 == 0) {
                     Log.i(TAG, "poll done=" + info.mDownloadSize + " total=" + info.mFileSize
-                            + " status=" + info.mTaskStatus + " err=" + info.mErrorCode);
+                            + " status=" + info.mTaskStatus + " err=" + info.mErrorCode
+                            + " gcid=" + info.mGcid + " cid=" + info.mCid);
                 }
                 long done = info.mDownloadSize;
                 long total = info.mFileSize;
@@ -449,6 +450,7 @@ public final class XunleiEngine implements LineEngine {
 
             XLTaskInfo info2 = new XLTaskInfo();
             long last2 = -1; int idle2 = 0; long lastT2 = 0, lastB2 = 0;
+            boolean trialTried = false;
             while (true) {
                 if (LiveTask.cancelled()) { l.onError("已取消"); return false; }
                 int q2 = loader.getTaskInfo(taskId2, 0, info2);
@@ -461,9 +463,29 @@ public final class XunleiEngine implements LineEngine {
                 double bps = 0;
                 if (dtMs >= 800) { bps = (d2 - lastB2) * 1000.0 / dtMs; lastT2 = nowMs; lastB2 = d2; }
                 l.onProgress(d2, t2, bps);
+                if (!trialTried) {
+                    String h = "";
+                    int bi = magnet.indexOf("btih:");
+                    if (bi >= 0) h = magnet.substring(bi + 5, Math.min(magnet.length(), bi + 45)).toUpperCase();
+                    String g = info2.mGcid, c = info2.mCid;
+                    String[] mp = null;
+                    if (g == null || g.length() != 40 || g.matches("0+")) {
+                        mp = XunleiTrial.lookup(ctx, h);
+                        if (mp != null) { g = mp[0]; c = mp[1]; }
+                    }
+                    if (g != null && g.length() == 40 && !g.matches("0+")) {
+                        trialTried = true;
+                        String nmT = (mp != null ? mp[2] : (LiveTask.name != null ? LiveTask.name : fn));
+                        long szT = mp != null ? Long.parseLong(mp[3]) : t2;
+                        int ixT = mp != null ? Integer.parseInt(mp[4]) : (picks != null && picks.length > 0 ? picks[0] : 1);
+                        String tk = XunleiTrial.token(ctx, nmT, h, ixT, szT, g, c);
+                        if (tk != null) XunleiTrial.apply(loader, taskId2, tk);
+                    }
+                }
                 if (idle2 % 3 == 0) Log.i(TAG, "bt poll done=" + d2 + "/" + t2
                     + " speed=" + String.format("%.2fMB/s", bps / 1048576.0)
-                    + " status=" + s2 + " err=" + info2.mErrorCode);
+                    + " status=" + s2 + " err=" + info2.mErrorCode
+                    + " gcid=" + info2.mGcid + " cid=" + info2.mCid);
                 if (s2 == 2 || (t2 > 0 && d2 >= t2)) break;
                 if (s2 == 3 || s2 == 4) { l.onError("BT 任务失败 status=" + s2 + " err=" + info2.mErrorCode); return false; }
                 if (idle2 > 120) { l.onError("BT 180 秒无进展"); return false; }
@@ -568,6 +590,8 @@ public final class XunleiEngine implements LineEngine {
             long t0 = System.currentTimeMillis();
             while (System.currentTimeMillis() - t0 < 15000L) {
                 int q = loader.getTaskInfo(taskId, 0, info);
+                if (info.mGcid != null && info.mGcid.length() > 0)
+                    Log.i(TAG, "probeInfo gcid=" + info.mGcid + " cid=" + info.mCid);
                 if (info.mTaskStatus == 2 || info.mTaskStatus == 3 || info.mTaskStatus == 4) break;
                 Thread.sleep(400);
             }
