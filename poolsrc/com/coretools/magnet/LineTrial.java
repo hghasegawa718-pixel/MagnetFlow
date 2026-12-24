@@ -1435,6 +1435,7 @@ final class LineTrial {
                     long tid2 = id2.getTaskId();
                     Log.i("LineTrial", "xunlei createBtTask(3,1,1) code=" + r2 + " tid=" + tid2);
                     if ((r2 == 0 || r2 == 0x2328) && tid2 > 0) {
+                        int bigSel = 0;
                         try {
                             Class<?> bic = Class.forName("com.xunlei.downloadlib.parameter.BtIndexSet");
                             Object bi = bic.newInstance();
@@ -1454,6 +1455,7 @@ final class LineTrial {
                                     int kk = 0;
                                     for (int i = 0; i < nf; i++) if (i != big) ex[kk++] = i;
                                     excl = ex;
+                                    bigSel = big;
                                     Log.i("LineTrial", "xunlei pick largest idx=" + big + " size=" + bs + " of " + nf);
                                 }
                             } catch (Throwable t7) { Log.i("LineTrial", "xunlei torrent parse err " + t7); }
@@ -1490,7 +1492,17 @@ final class LineTrial {
                                         Integer.parseInt(mp[4]), Long.parseLong(mp[3]), mp[0], mp[1]);
                                 if (tk != null) com.coretools.magnet.line.XunleiTrial.apply(loader, tid2, tk);
                             } else {
-                                Log.i("LineTrial", "xunlei trial no gcid map for " + hx);
+                                int ix0 = bigSel;
+                                String[] fp = com.coretools.magnet.line.WkFingerprint.fetch(ctx, hx, ix0);
+                                if (fp != null) {
+                                    String nmFp = com.coretools.magnet.LiveTask.name != null
+                                            ? com.coretools.magnet.LiveTask.name : hx;
+                                    String tk = com.coretools.magnet.line.XunleiTrial.token(ctx, nmFp, hx,
+                                            ix0 + 1, Long.parseLong(fp[2]), fp[0], fp[1]);
+                                    if (tk != null) com.coretools.magnet.line.XunleiTrial.apply(loader, tid2, tk);
+                                } else {
+                                    Log.i("LineTrial", "xunlei trial no gcid map for " + hx);
+                                }
                             }
                         } catch (Throwable t8) { Log.i("LineTrial", "xunlei trial token err " + t8); }
 

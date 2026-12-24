@@ -451,6 +451,7 @@ public final class XunleiEngine implements LineEngine {
             XLTaskInfo info2 = new XLTaskInfo();
             long last2 = -1; int idle2 = 0; long lastT2 = 0, lastB2 = 0;
             boolean trialTried = false;
+            boolean fpTried = false;
             while (true) {
                 if (LiveTask.cancelled()) { l.onError("已取消"); return false; }
                 int q2 = loader.getTaskInfo(taskId2, 0, info2);
@@ -472,6 +473,28 @@ public final class XunleiEngine implements LineEngine {
                     if (g == null || g.length() != 40 || g.matches("0+")) {
                         mp = XunleiTrial.lookup(ctx, h);
                         if (mp != null) { g = mp[0]; c = mp[1]; }
+                        if (mp == null && !fpTried && h.length() == 40) {
+                            fpTried = true;
+                            int ix0 = (picks != null && picks.length == 1) ? picks[0] - 1 : 0;
+                            if (picks == null || picks.length != 1) {
+                                try {
+                                    byte[] rawFp = TorrentFile.readAll(new java.io.FileInputStream(tor));
+                                    TorrentFile.Info tiFp = TorrentFile.parse(rawFp);
+                                    long bestSz = -1; int bestIx = 0;
+                                    for (int fi = 0; fi < tiFp.files.size(); fi++) {
+                                        long fsz = tiFp.files.get(fi).size;
+                                        if (fsz > bestSz) { bestSz = fsz; bestIx = fi; }
+                                    }
+                                    ix0 = bestIx;
+                                } catch (Throwable ignore) { }
+                            }
+                            String[] fp = WkFingerprint.fetch(ctx, h, ix0);
+                            if (fp != null) {
+                                g = fp[0]; c = fp[1];
+                                String nmFp = (LiveTask.name != null && LiveTask.name.length() > 0) ? LiveTask.name : fn;
+                                mp = new String[]{fp[0], fp[1], nmFp, fp[2], String.valueOf(ix0 + 1)};
+                            }
+                        }
                     }
                     if (g != null && g.length() == 40 && !g.matches("0+")) {
                         trialTried = true;

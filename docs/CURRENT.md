@@ -346,3 +346,18 @@ bash scripts/check-package-local.sh
 - `XunleiEngine.download` 完成（找到 real 文件后）→ 调 `Gcid.gcid/cid` → `XunleiTrial.remember(hash,gcid,cid,name,size,index)` 追加到 `files/trial_map.txt`（已有同 hash 不重复）。
 - 实测（30.05，BBB 重下）：`XunleiEngine: computed gcid=08E60499A3A973621FB29F1E0A773B74F815139D cid=657FDCE1CACB77AA885C7672623F0DAFB3ECB7A3 file=Big Buck Bunny.mp4`，`trial_map.txt` 已自动写入该行（此前是手写）。本轮下载 21–25MB/s，23:28:51 完成。
 - 边界：gcid 是整文件内容哈希，**首次下载前拿不到内容就算不出**；所以“新种子开局 trial”仍需内容来源（先下完/迅雷引擎自己算/服务端）。已解决的是“不再依赖手工 map”：任何下载过的文件自动获得 gcid/cid 并缓存，重下/续传即可直接 trial。
+
+## Round25（30.06–30.08 悟空 PaidMagnetApi 指纹接口：任意种子开局拿 gcid/cid）
+- 悟空 1.6.4 已完整脱壳（nmmp vmResolver 排列：typeUtf, resolveClass, field, method, findClass, constString；2256/2256 方法还原）。`PaidMagnetApi.fingerprint(hash,index)` → POST `https://magnet-api-v2.8yy.app/api/v3/app/MagnetV2/fingerprint`：
+  - 请求体 JSON{hash,index,package_name,version_name,version_code,app_name} 经 AES-256-CBC/PKCS5 + Base64 加密后放 `{"q": ...}`；
+  - 请求头 `uid`/`token`/`access-token`（悟空登录态）；
+  - 响应 `data` 用另一把 AES-256-CBC 密钥解密 → `{hash,index,size,cid,gcid}`，index 为种子内 0 基文件序号。
+- 新增 `line/WkFingerprint.java`：从 `files/wk_api.txt`（三行 uid/token/access-token）读凭据，加密请求、解密响应，带内存缓存。
+- `XunleiEngine`：gcid 无效且 `trial_map` 没有该 hash 时 → 取选中文件索引（单选取 picks[0]-1；全选/多选取种子内最大文件）→ `WkFingerprint.fetch` → `XunleiTrial.token` → `setAccelerateToken`。
+- `LineTrial.xunlei`：同样回退 `WkFingerprint.fetch`，index 用该分支实际挑的最大文件 `bigSel`。
+- 实测（30.08，先清空 trial_map 的 BBB 行）：
+  - `WkFingerprint: fingerprint DD8255…D1C#1 -> 08E6…139D / 657F…B7A3 size=276134947`
+  - `XunleiTrial: getTrialKey=2AED…`、`commit len=484`、`speedup token len=820`、`setAccelerateToken -> 9000`
+  - 正式下载：`bt poll done=276445467/276445467 speed=10.36MB/s status=2`，完成后 `computed gcid=08E6… cid=657F…` 并回填 `trial_map`。
+  - 新种子 Sintel（08ADA5…5A10，无本地映射）：`WkFingerprint …#5 -> 5407…AFA82 / 1430…0F12 size=129241752` → trial key → `setAccelerateToken -> 9000`（该种子本身做种少，探测 40960 字节无增长）。
+- 前置条件：设备上 `files/wk_api.txt` 需有悟空账号三行凭据（uid/token/access-token）。
