@@ -196,7 +196,7 @@ bash scripts/check-package-local.sh
 | [MaintenanceTest](../tests/MaintenanceTest.java) | 备份冲突、HTTP 状态、脱敏、活跃保护和零字节临时项 |
 | [TaskIsolationTest](../tests/integration/TaskIsolationTest.java) | 使用已编译业务类，验证并发选择、子线程继承、旧服务控制隔离、取消、主卡补位；完整编译时运行，不打入 DEX |
 
-**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 30.03/383（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
+**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 30.04/384（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
 
 <a id="evidence"></a>
 ## 6. 本机验证记录 · 2026-12-21（28.5/275 构建）
@@ -331,3 +331,12 @@ bash scripts/check-package-local.sh
   实测 BBB（gcid 08E6…139D，cid 657F…B7A3）：22:40:25 `commit len=484`/`speedup token len=840`/`setAccelerateToken -> 9000`，22:41:34 `done=276445467/276445467 speed=13.00MB/s status=2`，md5 `babbe51b47146187a66632daa791484b`。
 - 30.01/30.02：改 `files/Identify.txt` 的 peerid 与 `files/device_profile.txt` 的 guid → 新 `getTrialKey=A39652F8…`（换指纹刷新）；随机 16 位 peer_id + 32 位 hex guid 也能拿到新 `getTrialKey=6C15AB52…`、token 820。
 - 30.03：`XunleiTrial.token` 默认每次随机 peer_id/guid（`overridePeer/overrideGuid` 优先），实测 `getTrialKey=D0F5B308…` → commit len=484 → token len=820。⇒ 免登录、不限次（每次新指纹）。
+
+## Round23（30.04 xunlei 线带试用 token 参与选路竞争）
+- `LineTrial.xunlei` 在 createBtTask 序列 + startTask 之后，用 `XunleiTrial.lookup(ctx, infohash)` 取 gcid/cid，再 `XunleiTrial.token(...)`（getTrialKey→commitTrialKey→speedup_v10，随机 peer_id/guid）→ `setAccelerateToken(tid,1,tid,2,token)`，然后照常轮询测速。
+- 实测 BBB（无强制线路，9 条线都探）：
+  - `XunleiTrial: setAccelerateToken -> 9000`，`xunlei bt probe k=0 d=107352966`，`trial report btBytes=120592989`；
+  - `RouteSel2: cand p2sp bps=2129979 / xunlei bps=33479452 / pikpak 744316 / terabox 79397 / seedr 4156463 / cilizhai 0`；
+  - `RouteSel2: decide kept=8 dropped=1 picked=xunlei in 81760ms`；`TaskRunner: picked=xunlei`；
+  - 下载阶段 XunleiEngine 再取一次 token，22:59:37 `done=276445467/276445467 status=2`（0.54–9MB/s）。
+- ⇒ 带加速的 xunlei 线能与其他云端线路同台测速，并按实测 bps 选优（此轮 xunlei 33.5MB/s 最高，正确当选）。

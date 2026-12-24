@@ -1479,6 +1479,20 @@ final class LineTrial {
                         } catch (Throwable t6) { Log.i("LineTrial", "xunlei setOriginUserAgent err " + t6); }
                         int stt = loader.startTask(tid2, false);
                         Log.i("LineTrial", "xunlei startTask -> " + stt);
+                        // 30.04：试用加速也接到 LineTrial 的迅雷试提交里（有 gcid/cid 映射时）
+                        try {
+                            String hx = "";
+                            int bi2 = magnet.toLowerCase().indexOf("btih:");
+                            if (bi2 >= 0) hx = magnet.substring(bi2 + 5, Math.min(magnet.length(), bi2 + 45)).toUpperCase();
+                            String[] mp = com.coretools.magnet.line.XunleiTrial.lookup(ctx, hx);
+                            if (mp != null) {
+                                String tk = com.coretools.magnet.line.XunleiTrial.token(ctx, mp[2], hx,
+                                        Integer.parseInt(mp[4]), Long.parseLong(mp[3]), mp[0], mp[1]);
+                                if (tk != null) com.coretools.magnet.line.XunleiTrial.apply(loader, tid2, tk);
+                            } else {
+                                Log.i("LineTrial", "xunlei trial no gcid map for " + hx);
+                            }
+                        } catch (Throwable t8) { Log.i("LineTrial", "xunlei trial token err " + t8); }
 
 
                         com.xunlei.downloadlib.parameter.XLTaskInfo i2 =
