@@ -196,7 +196,7 @@ bash scripts/check-package-local.sh
 | [MaintenanceTest](../tests/MaintenanceTest.java) | 备份冲突、HTTP 状态、脱敏、活跃保护和零字节临时项 |
 | [TaskIsolationTest](../tests/integration/TaskIsolationTest.java) | 使用已编译业务类，验证并发选择、子线程继承、旧服务控制隔离、取消、主卡补位；完整编译时运行，不打入 DEX |
 
-**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 30.04/384（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
+**完整打包**：`bash deploy.sh package` 从当前仓库编译 Java、汇编 `smali/smali`，再通过 `scripts/splice.py stage/patches/verify` 处理 APK。依赖外部壳、libtorrent DEX/SO、Android SDK、原生库、APKEditor、smali 汇编器和签名配置；详见 [deploy.sh](../deploy.sh)。不会自动安装。`install` 子命令是独立操作。当前版本号为 30.05/385（由 `deploy.sh` 定义）。不要拿旧目录中的 APK 或上一轮 DEX 替代验证。
 
 <a id="evidence"></a>
 ## 6. 本机验证记录 · 2026-12-21（28.5/275 构建）
@@ -340,3 +340,9 @@ bash scripts/check-package-local.sh
   - `RouteSel2: decide kept=8 dropped=1 picked=xunlei in 81760ms`；`TaskRunner: picked=xunlei`；
   - 下载阶段 XunleiEngine 再取一次 token，22:59:37 `done=276445467/276445467 status=2`（0.54–9MB/s）。
 - ⇒ 带加速的 xunlei 线能与其他云端线路同台测速，并按实测 bps 选优（此轮 xunlei 33.5MB/s 最高，正确当选）。
+
+## Round24（30.05 长期方案：gcid/cid 本地算法，下载完成自动回填）
+- 新增 `line/Gcid.java`：`gcid = SHA1(concat(SHA1(block)))`，block 按文件大小 ≤128MB 256KB / ≤256MB 512KB / ≤512MB 1MB / 否则 2MB；`cid = SHA1(前0x5000 + size/3 处0x5000 + 末0x5000)`，`size<0xF000` 直接全文件 SHA1。（公开算法，用 BBB 文件验证：gcid=08E6…139D、cid=657F…B7A3）
+- `XunleiEngine.download` 完成（找到 real 文件后）→ 调 `Gcid.gcid/cid` → `XunleiTrial.remember(hash,gcid,cid,name,size,index)` 追加到 `files/trial_map.txt`（已有同 hash 不重复）。
+- 实测（30.05，BBB 重下）：`XunleiEngine: computed gcid=08E60499A3A973621FB29F1E0A773B74F815139D cid=657FDCE1CACB77AA885C7672623F0DAFB3ECB7A3 file=Big Buck Bunny.mp4`，`trial_map.txt` 已自动写入该行（此前是手写）。本轮下载 21–25MB/s，23:28:51 完成。
+- 边界：gcid 是整文件内容哈希，**首次下载前拿不到内容就算不出**；所以“新种子开局 trial”仍需内容来源（先下完/迅雷引擎自己算/服务端）。已解决的是“不再依赖手工 map”：任何下载过的文件自动获得 gcid/cid 并缓存，重下/续传即可直接 trial。

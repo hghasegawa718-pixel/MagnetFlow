@@ -504,6 +504,16 @@ public final class XunleiEngine implements LineEngine {
             File real = findByName(dir, mfn);
             if (real == null) real = findBiggest(dir);
             if (real == null) { l.onError("没有找到下载产物"); return false; }
+            // 30.05：下载完成 → 本地算 gcid/cid 并回填 trial_map（不再靠手写 txt）
+            try {
+                String hh = "";
+                int b0 = magnet.toLowerCase().indexOf("btih:");
+                if (b0 >= 0) hh = magnet.substring(b0 + 5, Math.min(magnet.length(), b0 + 45)).toUpperCase();
+                String gg = com.coretools.magnet.line.Gcid.gcid(real);
+                String cc = com.coretools.magnet.line.Gcid.cid(real);
+                Log.i(TAG, "computed gcid=" + gg + " cid=" + cc + " file=" + real.getName());
+                if (hh.length() == 40) XunleiTrial.remember(ctx, hh, gg, cc, real.getName(), real.length(), picks != null && picks.length > 0 ? picks[0] : 1);
+            } catch (Throwable tg) { Log.w(TAG, "gcid calc err " + tg); }
             // 回写真实吞吐到 RouteStats：让选路的 histBps 用真实数据，
             // 而不是手塞的假样本。bt/xunlei 这类直连线路的唯一速度证据就是这里。
             long el = System.currentTimeMillis() - tStart;

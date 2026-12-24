@@ -94,6 +94,27 @@ public final class XunleiTrial {
         return null;
     }
 
+
+    /** 下载完成后把算出的 gcid/cid 追加进 trial_map（同 hash 去重），长期缓存。 */
+    public static void remember(Context ctx, String hash, String gcid, String cid,
+                                String name, long size, int index) {
+        try {
+            java.io.File f = new java.io.File(ctx.getFilesDir(), "trial_map.txt");
+            if (f.exists()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (line.startsWith(hash + "|")) { r.close(); return; }
+                }
+                r.close();
+            }
+            java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write(hash + "|" + gcid + "|" + cid + "|" + name + "|" + size + "|" + index + "\n");
+            w.close();
+            Log.i(TAG, "remember " + hash + " -> " + gcid + " / " + cid);
+        } catch (Throwable t) { Log.w(TAG, "remember err " + t); }
+    }
+
     public static boolean apply(Object loader, long taskId, String token) {
         try {
             Method m = loader.getClass().getMethod("setAccelerateToken",
