@@ -12,28 +12,20 @@ public final class ParallelCloud {
     public static boolean run(Context ctx, String magnet, String line, LiveTask.Run r, Object router) {
         Attempt listener = new Attempt(r, line);
         try {
+            // 29.65：pikpak 不再走 smali PikpakEngine（它内部 resolve 一步返回空 →
+            // 4ms 判失败换线，用户看到"选路 pikpak、下载却变 bt"）。改走 Java 版
+            // PikpakPick.resolve + download，和试提交/选路同一套逻辑（等 COMPLETE、
+            // 轮换号、空间判断）。
+            if ("pikpak".equals(line)) {
+                File dir = TaskRunner.directory(ctx, r, line);
+                r.line = line;
+                r.stage = "云端解析中";
+                boolean ok = runPikpak(ctx, magnet, r, dir, listener);
+                return listener.complete(ctx, ok);
+            }
             LineEngine engine = (LineEngine) router.getClass().getMethod("engineOf", String.class).invoke(router, line);
             if (engine == null) { r.attemptError = "无对应引擎"; return false; }
             File target = TaskRunner.directory(ctx, r, line);
-            // 29.37：pikpak 引擎（smali→SocketDownloader）把 target 当文件写。
-            // 之前拿到的是目录 downloads/<id>/pikpak → onStart 名字变成目录名 "pikpak"
-            // （界面标题显示 pikpak、没进度），写文件 open(EISDIR) 失败（第 21 轮换线后一直下不了）。
-            // 这里改成目录 + 磁力 dn 文件名。
-            if ("pikpak".equals(line)) {
-                String nm0 = "";
-                try {
-                    int di = magnet.indexOf("dn=");
-                    if (di >= 0) {
-                        nm0 = magnet.substring(di + 3);
-                        int amp = nm0.indexOf('&');
-                        if (amp >= 0) nm0 = nm0.substring(0, amp);
-                        nm0 = java.net.URLDecoder.decode(nm0.replace("+", "%2B"), "UTF-8");
-                    }
-                } catch (Throwable ignore) { }
-                nm0 = nm0.replace('/', '_').replace('\\', '_').trim();
-                if (nm0.length() == 0) nm0 = r.key + ".bin";
-                target = new File(target, nm0);
-            }
             r.line = line;
             r.stage = "准备中";
             boolean ok = engine.download(magnet, target, listener);
@@ -43,6 +35,70 @@ public final class ParallelCloud {
             return false;
         } finally {
             listener.close();
+        }
+    }
+
+    /** pikpak：Java 版 resolve（等云端 COMPLETE 文件列表）→ 直链下载到目录 → 走 Attempt 收尾。 */
+    private static boolean runPikpak(Context ctx, String magnet, LiveTask.Run r,
+                                     File dir, final Attempt listener) {
+        final java.util.List<PikpakPick.Item> files = new java.util.ArrayList<PikpakPick.Item>();
+        final String[] err = {null};
+        final Object lock = new Object();
+        try {
+            PikpakPick.resolve(ctx, magnet, new PikpakPick.Listener() {
+                public void onStage(String s) { if (s != null && s.length() > 0) r.stage = s; }
+                public void onFiles(java.util.List<PikpakPick.Item> fs) {
+                    synchronized (lock) { if (fs != null) files.addAll(fs); lock.notifyAll(); }
+                }
+                public void onError(String m) {
+                    synchronized (lock) { err[0] = m; lock.notifyAll(); }
+                }
+            });
+            long ddl = System.currentTimeMillis() + 4 * 60_000L;
+            while (files.isEmpty() && err[0] == null && !r.cancel && System.currentTimeMillis() < ddl) {
+                synchronized (lock) { try { lock.wait(500); } catch (InterruptedException ie) { break; } }
+            }
+            if (r.cancel) return false;
+            if (err[0] != null) { r.attemptError = err[0]; return false; }
+            if (files.isEmpty()) { r.attemptError = "pikpak 解析超时（云端没产出可下载文件）"; return false; }
+            // 部分选择：只下选中的名字（basename 匹配）
+            java.util.List<PikpakPick.Item> chosen = files;
+            if (r.selection != null && r.selection.partial() && !r.selection.names.isEmpty()) {
+                java.util.Set<String> wanted = new java.util.HashSet<String>();
+                for (String entry : r.selection.names.split("\n")) {
+                    int tab = entry.lastIndexOf('\t');
+                    if (tab > 0) wanted.add(entry.substring(0, tab));
+                }
+                java.util.List<PikpakPick.Item> keep = new java.util.ArrayList<PikpakPick.Item>();
+                for (PikpakPick.Item it : files) if (wanted.contains(it.name)) keep.add(it);
+                if (!keep.isEmpty()) chosen = keep;
+            }
+            long tot = 0;
+            for (PikpakPick.Item it : chosen) tot += it.size;
+            listener.onStart(null, dir, tot);
+            final Object dl = new Object();
+            final boolean[] done = {false};
+            final String[] derr = {null};
+            PikpakPick.download(ctx, chosen, dir, new PikpakPick.Dl() {
+                public void onProgress(String name, long d, long t) { listener.onProgress(d, t, 0); }
+                public void onDone(java.io.File f) {
+                    synchronized (dl) { done[0] = true; dl.notifyAll(); }
+                }
+                public void onError(String m) {
+                    synchronized (dl) { derr[0] = m; dl.notifyAll(); }
+                }
+            });
+            while (!done[0] && derr[0] == null && !r.cancel) {
+                synchronized (dl) { try { dl.wait(500); } catch (InterruptedException ie) { break; } }
+            }
+            if (r.cancel) return false;
+            if (derr[0] != null) { listener.onError(derr[0]); return false; }
+            if (!done[0]) { listener.onError("pikpak 下载未完成"); return false; }
+            listener.onDone(dir, tot);
+            return true;
+        } catch (Throwable t) {
+            r.attemptError = "pikpak 异常：" + t.getClass().getSimpleName();
+            return false;
         }
     }
 

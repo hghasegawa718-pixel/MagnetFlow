@@ -77,7 +77,7 @@ s = s.replace('com.magnetscope.flow', 'org.magnetflow.app')
 s = s.replace('com.coretools.magnet.', 'org.magnetflow.app.')
 if 'package="org.magnetflow.app"' not in s:
     raise SystemExit('Unexpected manifest package')
-for attr, value in [('versionCode', '328'), ('versionName', '29.48')]:
+for attr, value in [('versionCode', '368'), ('versionName', '29.88')]:
     s, count = re.subn(r'android:' + attr + r'="[^"]*"', 'android:' + attr + '="' + value + '"', s)
     if count != 1:
         raise SystemExit(f'Unexpected manifest {attr} count: {count}')
@@ -102,6 +102,30 @@ new = '''        <action android:name="android.intent.action.MAIN" />
     </activity>'''
 s = unique(s, old, new, 'Launcher')
 s = s.replace('android:name="org.magnetflow.app.ui.MainActivity"\n              android:exported="true"', 'android:name="org.magnetflow.app.ui.MainActivity"\n              android:exported="true"\n              android:launchMode="singleTask"')
+# 荣耀/HarmonyOS 桌面：只有 adaptive icon（无 legacy PNG、manifest 无 roundIcon）时，
+# 会把图标当 legacy 满幅画出来 —— 显示成正方形、比别的图标大一圈。
+# 1) 加 android:roundIcon（同一 adaptive icon）；
+# 2) 背景矢量从满幅 108 方块改成内缩圆角矩形：被 launcher 裁切时看不出差别，不裁时也是圆角+留边。
+if 'android:roundIcon' not in s:
+    s = s.replace('android:icon="@mipmap/ic_launcher"',
+                  'android:icon="@mipmap/ic_launcher"\n               android:roundIcon="@mipmap/ic_launcher"', 1)
+try:
+    _bgp = 'resources/package_1/res/drawable-v21/ic_launcher_background.xml'
+    _bgx = open(_bgp).read()
+    if 'M0,0h108v108h-108z' in _bgx:
+        _bgx = _bgx.replace('M0,0h108v108h-108z',
+                            'M26,4H82A22,22 0 0 1 104,26V82A22,22 0 0 1 82,104H26A22,22 0 0 1 4,82V26A22,22 0 0 1 26,4Z')
+        open(_bgp, 'w').write(_bgx)
+        print('icon bg rounded')
+except Exception as _e:
+    print('icon bg patch skip', _e)
+# 29.71：悟空下载的迅雷 SDK(init) 会读 ApplicationInfo.metaData 的
+# com.xunlei.download.APP_KEY（XLLoaderHelper::GetAppKey），没有这个 meta-data 时
+# FindClass/GetObjectClass(null) → JNI abort。补上（值取自悟空下载 manifest）。
+if 'com.xunlei.download.APP_KEY' not in s:
+    _mk = '        <meta-data android:name="com.xunlei.download.APP_KEY" android:value="Zc5DNjAxNTsxNTA0MDk0ODg4LjQyODAwMA&amp;&amp;YSXx==^a2cec7^10e7f1756b15519e20ffb6cf0fbf671f==81BB274CE2798EAC5248D^A4^CBFB4D5" />\n'
+    if '</application>' in s:
+        s = s.replace('</application>', _mk + '    </application>', 1)
 open('AndroidManifest.xml','w').write(s)
 
 # singleTask 后重新进来的 magnet 会走 onNewIntent：重新 install 让 NewUi 读 getIntent() 弹预填框
@@ -308,7 +332,7 @@ if [[ $mode == check-package ]]; then
   echo "Unsigned package verified (not installed): $OUT/aligned.apk"
   exit 0
 fi
-apk="$OUT/MagnetFlow-29.48.apk"
+apk="$OUT/MagnetFlow-29.88.apk"
 # No passwords in argv. Without environment variables apksigner prompts interactively.
 sign=(--ks "$KS" --ks-key-alias "${MF_KEY_ALIAS:-android}")
 if [[ -n ${MF_STORE_PASS:-} ]]; then sign+=(--ks-pass env:MF_STORE_PASS); fi

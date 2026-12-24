@@ -122,6 +122,19 @@ public final class CilizhaiV1 {
                     }
                 } catch (Throwable ignore) { }
                 nm0 = nm0.replace('/', '_').replace('\\', '_').trim();
+                if (nm0.length() == 0) {
+                    // 29.50：同样别用 btih.mp4 这种占位名，用选中文件名兜底
+                    try {
+                        String sn0 = com.coretools.magnet.LiveTask.sSelNames;
+                        if (sn0 != null && sn0.length() > 0) {
+                            String ln = sn0.split("\n")[0];
+                            int sp = ln.lastIndexOf('\t');
+                            String sn = (sp > 0 ? ln.substring(0, sp) : ln).trim();
+                            sn = sn.replace('/', '_').replace('\\', '_');
+                            if (sn.length() >= 3) nm0 = sn;
+                        }
+                    } catch (Throwable ignore) { }
+                }
                 if (nm0.length() == 0) nm0 = btih + ".mp4";
                 target = new File(target, nm0);
                 Log.i(TAG, "[cilizhai-v1] target 是目录 → 改用文件 " + target.getPath());
@@ -165,6 +178,16 @@ public final class CilizhaiV1 {
             if (pre == null) {
                 Log.w(TAG, "[cilizhai-v1] up_magnet_520 失败");
                 SubmitLog.log("cilizhai up_magnet_520 null -> fail");
+                return false;
+            }
+            // 29.58：被举报/屏蔽的链接也报 E_PARSING_VIDEO_LIST（prompt 写明被举报）。
+            // 直接带着 prompt 失败，别继续 add_magnet 让用户只看到“未收到有效下载结果”。
+            String preCode = pre.optString("code", "");
+            String prePrompt = pre.optString("prompt", "");
+            if (!"SUCCESS".equals(preCode) && preCode.length() > 0
+                    && (prePrompt.contains("举报") || prePrompt.contains("屏蔽"))) {
+                Log.w(TAG, "[cilizhai-v1] up_magnet 被拒 " + preCode + " " + prePrompt);
+                SubmitLog.log("cilizhai up_magnet rejected " + preCode + " " + prePrompt);
                 return false;
             }
             String name = pre.optString("filename", "");
@@ -1523,14 +1546,28 @@ public final class CilizhaiV1 {
             // join 不能无限等：某个 worker 可能卡在 DNS/connect/read 上，
             // 即使有 15 秒 socket 超时，connect 阶段也可能更久。
             // 超时就放弃等待，直接往下走（worker 是 daemon 语义，取消时自己会退）。
-            for (int i = 0; i < threads; i++) {
-                try {
-                    ts[i].join(20000L);      // 每个 worker 最多等 20 秒
-                    if (ts[i].isAlive()) {
-                        Log.w(TAG, "[cilizhai-v1] worker " + i + " 超时未退出，放弃等待");
-                    }
-                } catch (InterruptedException ie) {
-                    Log.i(TAG, "[cilizhai-v1] join 被中断，停止等待");
+            // 29.49：原来每个 worker 串行 join(20s)：4 线程 = 80 秒就"放弃等待"。
+            // 但 worker 在正常下载（126/162 块还在写）也被当成“超时未退出” →
+            // 有速度却判失败换线（用户报的那次 10:07 cilizhai→pikpak）。
+            // 改成：只要还有新块在完成就继续等；连续 60s 没有任何新块才算卡死。
+            long lastProgAt = System.currentTimeMillis();
+            int lastOkSeen = okCount.get();
+            long waitStart = System.currentTimeMillis();
+            while (true) {
+                boolean alive = false;
+                for (int i = 0; i < threads; i++) {
+                    if (ts[i].isAlive()) { alive = true; break; }
+                }
+                if (!alive) break;
+                if (System.currentTimeMillis() - waitStart > 30 * 60_000L) break;
+                try { Thread.sleep(500L); } catch (InterruptedException ie) { break; }
+                int curOk = okCount.get();
+                if (curOk != lastOkSeen) {
+                    lastOkSeen = curOk;
+                    lastProgAt = System.currentTimeMillis();
+                }
+                if (System.currentTimeMillis() - lastProgAt > 60_000L) {
+                    Log.w(TAG, "[cilizhai-v1] 连续 60s 没有新块完成，判定卡住，放弃等待");
                     break;
                 }
             }

@@ -1,6 +1,5 @@
 .class public Lcom/xunlei/downloadlib/parameter/ServerResourceParam;
 .super Ljava/lang/Object;
-.source ""
 
 
 # instance fields
@@ -18,8 +17,18 @@
 
 
 # direct methods
+.method static constructor <clinit>()V
+    .locals 1
+
+    const/16 v0, 0xf8
+
+    invoke-static {v0}, Lcom/nmmedit/protect/NativeUtil;->classes3Init0(I)V
+
+    return-void
+.end method
+
 .method public constructor <init>()V
-    .registers 1
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -27,7 +36,7 @@
 .end method
 
 .method public constructor <init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)V
-    .registers 7
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -48,67 +57,23 @@
 
 
 # virtual methods
-.method public checkMemberVar()Z
-    .registers 2
-
-    iget-object v0, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mUrl:Ljava/lang/String;
-
-    if-eqz v0, :cond_6
-
-    const/4 v0, 0x1
-
-    return v0
-
-    :cond_6
-    const/4 v0, 0x0
-
-    return v0
+.method public native checkMemberVar()Z
 .end method
 
-.method public setComeFrom(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mComeFrom:I
-
-    return-void
+.method public native setComeFrom(I)V
 .end method
 
-.method public setCookie(Ljava/lang/String;)V
-    .registers 2
-
-    iput-object p1, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mCookie:Ljava/lang/String;
-
-    return-void
+.method public native setCookie(Ljava/lang/String;)V
 .end method
 
-.method public setRefUrl(Ljava/lang/String;)V
-    .registers 2
-
-    iput-object p1, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mRefUrl:Ljava/lang/String;
-
-    return-void
+.method public native setRefUrl(Ljava/lang/String;)V
 .end method
 
-.method public setRestype(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mResType:I
-
-    return-void
+.method public native setRestype(I)V
 .end method
 
-.method public setStrategy(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mStrategy:I
-
-    return-void
+.method public native setStrategy(I)V
 .end method
 
-.method public setUrl(Ljava/lang/String;)V
-    .registers 2
-
-    iput-object p1, p0, Lcom/xunlei/downloadlib/parameter/ServerResourceParam;->mUrl:Ljava/lang/String;
-
-    return-void
+.method public native setUrl(Ljava/lang/String;)V
 .end method

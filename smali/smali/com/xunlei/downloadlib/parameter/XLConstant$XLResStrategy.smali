@@ -1,6 +1,5 @@
 .class public final enum Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
 .super Ljava/lang/Enum;
-.source ""
 
 
 # annotations
@@ -29,26 +28,16 @@
 
 
 # direct methods
-.method public static constructor <clinit>()V
-    .registers 3
+.method static constructor <clinit>()V
+    .locals 3
+
+    const/16 v0, 0xb3
+
+    invoke-static {v0}, Lcom/nmmedit/protect/NativeUtil;->classes3Init0(I)V
 
     new-instance v0, Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
 
-    const/16 v1, 0xd
-
-    new-array v1, v1, [B
-
-    fill-array-data v1, :array_22
-
-    const/4 v2, 0x2
-
-    new-array v2, v2, [B
-
-    fill-array-data v2, :array_2e
-
-    invoke-static {v1, v2}, Lv2/d;->a([B[B)Ljava/lang/String;
-
-    move-result-object v1
+    const-string v1, "RUS_PRIOR_USE"
 
     const/4 v2, 0x0
 
@@ -65,37 +54,10 @@
     sput-object v1, Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;->$VALUES:[Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
 
     return-void
-
-    nop
-
-    :array_22
-    .array-data 1
-        -0x7et
-        0x5t
-        -0x7dt
-        0xft
-        -0x80t
-        0x2t
-        -0x67t
-        0x1ft
-        -0x7et
-        0xft
-        -0x7bt
-        0x3t
-        -0x6bt
-    .end array-data
-
-    nop
-
-    :array_2e
-    .array-data 1
-        -0x30t
-        0x50t
-    .end array-data
 .end method
 
 .method private constructor <init>(Ljava/lang/String;I)V
-    .registers 3
+    .locals 0
     .annotation system Ldalvik/annotation/Signature;
         value = {
             "()V"
@@ -107,30 +69,8 @@
     return-void
 .end method
 
-.method public static valueOf(Ljava/lang/String;)Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
-    .registers 2
-
-    const-class v0, Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
-
-    invoke-static {v0, p0}, Ljava/lang/Enum;->valueOf(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;
-
-    move-result-object p0
-
-    check-cast p0, Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
-
-    return-object p0
+.method public static native valueOf(Ljava/lang/String;)Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
 .end method
 
-.method public static values()[Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
-    .registers 1
-
-    sget-object v0, Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;->$VALUES:[Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
-
-    invoke-virtual {v0}, [Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;->clone()Ljava/lang/Object;
-
-    move-result-object v0
-
-    check-cast v0, [Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
-
-    return-object v0
+.method public static native values()[Lcom/xunlei/downloadlib/parameter/XLConstant$XLResStrategy;
 .end method

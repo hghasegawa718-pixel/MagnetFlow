@@ -1,6 +1,5 @@
 .class public Lcom/xunlei/downloadlib/parameter/PeerResourceParam;
 .super Ljava/lang/Object;
-.source ""
 
 
 # static fields
@@ -36,8 +35,18 @@
 
 
 # direct methods
+.method static constructor <clinit>()V
+    .locals 1
+
+    const/16 v0, 0x8d
+
+    invoke-static {v0}, Lcom/nmmedit/protect/NativeUtil;->classes3Init0(I)V
+
+    return-void
+.end method
+
 .method public constructor <init>()V
-    .registers 1
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -45,7 +54,7 @@
 .end method
 
 .method public constructor <init>(Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;IIIIIII)V
-    .registers 13
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -76,121 +85,38 @@
 
 
 # virtual methods
-.method public checkMemberVar()Z
-    .registers 3
-
-    iget-object v0, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mPeerId:Ljava/lang/String;
-
-    const/4 v1, 0x0
-
-    if-nez v0, :cond_6
-
-    return v1
-
-    :cond_6
-    iget-object v0, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mJmpKey:Ljava/lang/String;
-
-    if-nez v0, :cond_b
-
-    return v1
-
-    :cond_b
-    iget-object v0, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mVipCdnAuth:Ljava/lang/String;
-
-    if-nez v0, :cond_10
-
-    return v1
-
-    :cond_10
-    const/4 v0, 0x1
-
-    return v0
+.method public native checkMemberVar()Z
 .end method
 
-.method public setCapabilityFlag(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mCapabilityFlag:I
-
-    return-void
+.method public native setCapabilityFlag(I)V
 .end method
 
-.method public setInternalIp(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mInternalIp:I
-
-    return-void
+.method public native setInternalIp(I)V
 .end method
 
-.method public setJmpKey(Ljava/lang/String;)V
-    .registers 2
-
-    iput-object p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mJmpKey:Ljava/lang/String;
-
-    return-void
+.method public native setJmpKey(Ljava/lang/String;)V
 .end method
 
-.method public setPeerId(Ljava/lang/String;)V
-    .registers 2
-
-    iput-object p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mPeerId:Ljava/lang/String;
-
-    return-void
+.method public native setPeerId(Ljava/lang/String;)V
 .end method
 
-.method public setResLevel(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mResLevel:I
-
-    return-void
+.method public native setResLevel(I)V
 .end method
 
-.method public setResPriority(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mResPriority:I
-
-    return-void
+.method public native setResPriority(I)V
 .end method
 
-.method public setResType(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mResType:I
-
-    return-void
+.method public native setResType(I)V
 .end method
 
-.method public setTcpPort(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mTcpPort:I
-
-    return-void
+.method public native setTcpPort(I)V
 .end method
 
-.method public setUdpPort(I)V
-    .registers 2
-
-    iput p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mUdpPort:I
-
-    return-void
+.method public native setUdpPort(I)V
 .end method
 
-.method public setUserId(J)V
-    .registers 3
-
-    iput-wide p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mUserId:J
-
-    return-void
+.method public native setUserId(J)V
 .end method
 
-.method public setVipCdnAuth(Ljava/lang/String;)V
-    .registers 2
-
-    iput-object p1, p0, Lcom/xunlei/downloadlib/parameter/PeerResourceParam;->mVipCdnAuth:Ljava/lang/String;
-
-    return-void
+.method public native setVipCdnAuth(Ljava/lang/String;)V
 .end method

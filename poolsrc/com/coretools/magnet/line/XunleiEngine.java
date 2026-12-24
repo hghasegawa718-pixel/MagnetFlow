@@ -125,16 +125,20 @@ public final class XunleiEngine implements LineEngine {
                 Log.i(TAG, "策略已写入(init前) " + cfg.length() + " 字节");
             } catch (Throwable t) { Log.w(TAG, "写策略失败 " + t); }
             // init(Context, appVer, "", peerId, peerId, statPath, statCfgPath, logPath, netType, permLevel)
-            int r = loader.init(ctx, "1.4.4", "", peerId, peerId,
-                    stat.getAbsolutePath(), statCfg.getAbsolutePath(), log.getAbsolutePath(),
-                    9, 2);
+            // 29.69：对齐薄荷下载插件的迅雷 SDK init 参数（逆向 r2.i / r2.h）：
+            //  - appVersion 1.18.2（我们原来 1.4.4，是 0.x 时代的老版本号）
+            //  - mGuid 固定 18 个 '0'（为空时插件才用随机 id）
+            //  - mPermissionLevel = 3（我们原来 2）
+            // 29.85：对齐薄荷实测的 init 参数（XLLoader hook）
+            int r = loader.init(ctx, "8.46.0.1033", "", "E4B75A1BF8E4576V", "ce72746829d39dd9828bd62222cffc41",
+                    base.getAbsolutePath(), base.getAbsolutePath(), log.getAbsolutePath(),
+                    9, 3);
             lastInit = r;
             Log.i(TAG, "init -> " + r + (r == INIT_OK ? " (OK)" : " (非标准码)"));
             // 7100 是部分子系统未就绪，但核心引擎可能可用。
             // 不再因为返回值不是 9000 就直接放弃 —— 先放行，让 createBtMagnetTask 自己说话。
             inited = true;
-            try { loader.setUserId("0"); } catch (Throwable ignore) { }
-            try { loader.setVipType("0"); } catch (Throwable ignore) { }
+            try { int su = loader.setUserId("0"); Log.i(TAG, "setUserId(0) -> " + su); } catch (Throwable ignore) { }
             // setSpeedLimit(long,long) 传 (0,0) 返回 9131（schema 不支持），
             // 语义是"限速"而不是"解除限速"，不调它反而不会被额外限制。
             return true;
@@ -363,7 +367,7 @@ public final class XunleiEngine implements LineEngine {
             Log.i(TAG, "torrent 就绪 " + tor.length() + " 字节，开始建 BT 任务");
             GetTaskId id2 = new GetTaskId();
             // 第三个参数是管道数。策略里 pipe_stat 是 IdcPeer 144，这里从 4 提到 144。
-            int r2 = loader.createBtTask(tor.getAbsolutePath(), dir.getAbsolutePath(), 144, 0, 0, id2);
+            int r2 = loader.createBtTask(tor.getAbsolutePath(), dir.getAbsolutePath(), 3, 1, 1, id2);
             Log.i(TAG, "createBtTask -> " + r2);
             if (r2 != 0 && r2 != 0x2328) { l.onError("createBtTask code=" + r2); return false; }
             taskId2 = id2.getTaskId();
@@ -430,8 +434,18 @@ public final class XunleiEngine implements LineEngine {
                     LiveTask.setName(picks.length + " 个文件");
                 }
             }
+            try {
+                Log.i(TAG, "setTaskLxState -> " + loader.getClass().getMethod("setTaskLxState", long.class, int.class, int.class).invoke(loader, taskId2, 0, 1));
+            } catch (Throwable ignore) { }
+            try {
+                Log.i(TAG, "setDownloadTaskOrigin -> " + loader.getClass().getMethod("setDownloadTaskOrigin", long.class, String.class).invoke(loader, taskId2, "manual/manual_newtask(bt)"));
+            } catch (Throwable ignore) { }
+            try {
+                Log.i(TAG, "setOriginUserAgent -> " + loader.getClass().getMethod("setOriginUserAgent", long.class, String.class).invoke(loader, taskId2, "uTorrent/3000(25756)"));
+            } catch (Throwable ignore) { }
             int st2 = loader.startTask(taskId2, false);
             Log.i(TAG, "startTask(bt) -> " + st2);
+
 
             XLTaskInfo info2 = new XLTaskInfo();
             long last2 = -1; int idle2 = 0; long lastT2 = 0, lastB2 = 0;

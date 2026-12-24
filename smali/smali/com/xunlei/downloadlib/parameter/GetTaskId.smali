@@ -1,6 +1,5 @@
 .class public Lcom/xunlei/downloadlib/parameter/GetTaskId;
 .super Ljava/lang/Object;
-.source ""
 
 
 # instance fields
@@ -8,8 +7,18 @@
 
 
 # direct methods
+.method static constructor <clinit>()V
+    .locals 1
+
+    const/16 v0, 0x14c
+
+    invoke-static {v0}, Lcom/nmmedit/protect/NativeUtil;->classes3Init0(I)V
+
+    return-void
+.end method
+
 .method public constructor <init>()V
-    .registers 1
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -18,10 +27,5 @@
 
 
 # virtual methods
-.method public getTaskId()J
-    .registers 3
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/GetTaskId;->mTaskId:J
-
-    return-wide v0
+.method public native getTaskId()J
 .end method

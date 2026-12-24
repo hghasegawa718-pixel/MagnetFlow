@@ -38,7 +38,22 @@ public final class TaskRunner {
         }
         final LiveTask.Run r = new LiveTask.Run(entry.id, entry.magnet, entry.selection, "dl-" + entry.id);
         r.identity = identity;
+        // 29.54：任务名优先取磁力 dn，再取预览选中的第一个文件名，最后才退回 hash 前 12 位。
+        // 之前只 shortOf(magnet) → 无 dn / 有 dn 的 BT 任务在选路和下载阶段一直显示 hash（如 a8a36dc3bdc8），
+        // 而不是真实文件名，用户反馈「任务列表里 BT 名字不对」。
         r.name = LiveTask.shortOf(entry.magnet);
+        try {
+            String dn0 = RouteSelector2.dnOfMagnet(entry.magnet);
+            if (dn0 != null && dn0.length() >= 2) {
+                r.name = dn0;
+            } else if (entry.selection != null && entry.selection.names != null
+                    && entry.selection.names.length() > 0) {
+                String ln = entry.selection.names.split("\n")[0];
+                int sp = ln.lastIndexOf('\t');
+                String sn = (sp > 0 ? ln.substring(0, sp) : ln).trim();
+                if (sn.length() >= 2) r.name = sn;
+            }
+        } catch (Throwable ignore) { }
         r.paused = entry.paused;
         // 恢复时不要把上次的线路显示在卡片上（会显示成“选路中·seedr”误导）；preferred 仍传给 execute 做首选
         r.line = recovery ? "" : entry.preferred;
@@ -124,11 +139,17 @@ public final class TaskRunner {
                     // 选路选了 BT（含全零兜底）：就是"纯 BT"语义——只跑 BT，
                     // 失败不自动换云线，恢复也不再被上次的 preferred（如 seedr）顶到首位。
                     lines = new ArrayList<>();
+                    // 29.78 实验（仅测试用）：若 journal 的 preferred 指定了别的线，把它放到 bt 前面，
+                    // 用来强制走 xunlei 真下载做抓包对照；正式版要回退这段。
+                    if (preferred != null && preferred.length() > 0 && !"bt".equals(preferred)) lines.add(preferred);
                     lines.add("bt");
                 } else {
                     lines = new ArrayList<>(RouteSelector2.attempts(r.magnet, first));
                     if (lines.remove(preferred)) lines.add(0, preferred);
                 }
+                // 29.80 实验：preferred 指定了线（如 xunlei）但没进 attempts（被选路丢了）时，
+                // 仍把它插到最前，用来强制走那条线做抓包对照。
+                if (preferred != null && preferred.length() > 0 && !lines.contains(preferred)) lines.add(0, preferred);
                 if (lines.isEmpty()) { r.attemptError = "本轮没有可尝试的线路"; return; }
                 try {
                 for (String line : lines) {

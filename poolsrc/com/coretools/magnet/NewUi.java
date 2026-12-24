@@ -125,14 +125,40 @@ public final class NewUi {
         } catch (Throwable ignore) { }
         applyTheme(act);
         // 外部调用入口（磁迹 MagnetScope 的下载按钮等）：
-        // ACTION_VIEW magnet: / .torrent → 自动弹新建任务框预填链接
+        // ACTION_VIEW magnet: → 自动弹新建任务框预填链接；
+        // ACTION_VIEW .torrent（文件管理器「用磁流打开」）→ 直接进种子查看页（SeedPicker）解析文件列表。
         try {
             final android.content.Intent ext = act.getIntent();
             if (ext != null && android.content.Intent.ACTION_VIEW.equals(ext.getAction())) {
                 android.net.Uri u = ext.getData();
+                String type = ext.getType();
                 String link = u == null ? "" : String.valueOf(u);
-                android.util.Log.i("NewUi", "ext intent action=" + ext.getAction() + " link=" + link);
-                if (link.startsWith("magnet:") || link.startsWith("http") || link.endsWith(".torrent")) {
+                String seg = null;
+                try { if (u != null) seg = u.getLastPathSegment(); } catch (Throwable ignore) { }
+                boolean torrent = (type != null && (type.equals("application/x-bittorrent")
+                        || type.equals("application/octet-stream")))
+                        || link.endsWith(".torrent")
+                        || (seg != null && seg.toLowerCase(java.util.Locale.ROOT).endsWith(".torrent"));
+                android.util.Log.i("NewUi", "ext intent action=" + ext.getAction() + " link=" + link
+                        + " type=" + type + " torrent=" + torrent);
+                if (torrent) {
+                    final android.net.Uri du = u;
+                    final String dt = type;
+                    act.getWindow().getDecorView().postDelayed(new Runnable() {
+                        public void run() {
+                            try {
+                                android.content.Intent it = new android.content.Intent(act, SeedPickerActivity.class);
+                                it.setAction(android.content.Intent.ACTION_VIEW);
+                                if (du != null) it.setData(du);
+                                if (dt != null) it.setType(dt);
+                                act.startActivity(it);
+                            } catch (Throwable t2) {
+                                try { act.startActivity(new android.content.Intent(act, SeedPickerActivity.class)); }
+                                catch (Throwable ignore) { toast(act, "打不开种子查看器: " + t2); }
+                            }
+                        }
+                    }, 300);
+                } else if (link.startsWith("magnet:") || link.startsWith("http")) {
                     final String lk = link;
                     android.util.Log.i("NewUi", "ext magnet -> prefill dialog");
                     act.getWindow().getDecorView().postDelayed(new Runnable() {
@@ -1753,7 +1779,21 @@ public final class NewUi {
 
     /** 重试预览：重新走一次 DHT/tracker。 */
     /** 强制预览：提交任务必须先抓元数据、勾选文件。抓不到时给整包下载的退路。 */
-    private static void forcePreview(final Activity act, final String magnetRaw) {
+    /** SeedPicker 解析出 magnet 后调用：回到主界面（sAct）再走 forcePreview，与粘贴 magnet 同一条路。 */
+    public static void previewFromTorrent(final String magnet) {
+        final Activity a = sAct;
+        if (a == null) return;
+        try {
+            a.getWindow().getDecorView().postDelayed(new Runnable() {
+                public void run() { forcePreview(a, magnet); }
+            }, 300);
+        } catch (Throwable t) {
+            forcePreview(a, magnet);
+        }
+    }
+
+    /** .torrent 导入也走这里（SeedPicker 解析出 magnet 后调用），与粘贴 magnet 完全一致。 */
+    public static void forcePreview(final Activity act, final String magnetRaw) {
         final String m = normalizeMagnet(magnetRaw);
         if (m == null) { toast(act, "先填 magnet 或 infohash"); return; }
         SubmitLog.log("forcePreview start " + SubmitLog.shortOf(m));
@@ -4130,7 +4170,8 @@ public final class NewUi {
                         for (int q = 0; q < nd; q++) sp.append('.');
                         exs = sp.toString();
                     }
-                    float maxEx = Math.min(150f * d, W * 0.44f);
+                    // 29.60：雷达标签再收窄，避免长原因横跨圆环/邻居节点
+                    float maxEx = Math.min(110f * d, W * 0.34f);
                     if (p.measureText(exs) > maxEx) {
                         exs = android.text.TextUtils.ellipsize(exs,
                                 new android.text.TextPaint(p), (int) maxEx,

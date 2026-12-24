@@ -849,9 +849,11 @@ final class LineTrial {
                 String taskId = tj == null ? "" : tj.optString("id", "");
                 if (taskId.length() == 0) taskId = j.optString("id", "");
                 boolean complete = false;
+                String taskErrMsg = "";
+                boolean taskErrored = false;
                 // 用户要求：pikpak 试提交等 COMPLETE 固定 30s（不放宽，冷种转存等不到就换线）。
                 long ddl = System.currentTimeMillis() + 30000L;
-                while (System.currentTimeMillis() < ddl && !complete) {
+                while (System.currentTimeMillis() < ddl && !complete && !taskErrored) {
                     Thread.sleep(3000);
                     String capT = pc ? PoolMaint.pkCaptchaPc("GET:/drive/v1/tasks", dev, PkSign.userIdOf(tok))
                             : PkSign.tokenFor("GET:/drive/v1/tasks", tok, PkSign.userIdOf(tok));
@@ -864,13 +866,30 @@ final class LineTrial {
                     if (ts == null) continue;
                     for (int i = 0; i < ts.length(); i++) {
                         JSONObject t = ts.optJSONObject(i);
-                        if (t != null && taskId.equals(t.optString("id", ""))
-                                && "PHASE_TYPE_COMPLETE".equals(t.optString("phase", ""))) complete = true;
+                        if (t == null || !taskId.equals(t.optString("id", ""))) continue;
+                        String ph = t.optString("phase", "");
+                        if ("PHASE_TYPE_COMPLETE".equals(ph)) complete = true;
+                        else if ("PHASE_TYPE_ERROR".equals(ph)) {
+                            // 29.63：离线任务 ERROR 就别等满 30s。实测 6GB 免费号空间不足时
+                            // message="Storage space is not enough"，之前被误写成「30s 未完成」。
+                            taskErrored = true;
+                            taskErrMsg = t.optString("message", "");
+                        }
                     }
                 }
                 if (!complete) {
-                    android.util.Log.i("LineTrial", "pikpak 试提交: 任务 30s 未完成 → 不算 OK task=" + taskId);
-                    r.ok = false; r.kind = "temp"; r.reason = "离线任务 30s 未完成（云端没缓存/在解析）";
+                    if (taskErrored) {
+                        android.util.Log.i("LineTrial", "pikpak 试提交 ERROR msg=" + taskErrMsg);
+                        if (taskErrMsg.toLowerCase().contains("space") || taskErrMsg.contains("空间")) {
+                            r.ok = false; r.kind = "full"; r.reason = "pikpak 空间不足（免费号 6GB 已满，先清云端或换号）";
+                        } else {
+                            r.ok = false; r.kind = "temp"; r.reason = "pikpak 离线失败："
+                                    + (taskErrMsg.length() > 0 ? taskErrMsg : "未知");
+                        }
+                    } else {
+                        android.util.Log.i("LineTrial", "pikpak 试提交: 任务 30s 未完成 → 不算 OK task=" + taskId);
+                        r.ok = false; r.kind = "temp"; r.reason = "离线任务 30s 未完成（云端没缓存/在解析）";
+                    }
                 }
             } catch (Throwable tt) { android.util.Log.w("LineTrial", "pikpak complete-wait " + tt); }
         }
@@ -1210,9 +1229,18 @@ final class LineTrial {
                     } catch (Throwable ignore) { }
                 } else {
                     String code0 = pre.optString("code", "");
+                    String prompt0 = pre.optString("prompt", "");
                     if (code0.contains("E_PARSING_VIDEO_LIST")) {
-                        // 磁力宅还在解析这个种子的视频列表 → 不是死种、也不是 token 过期
-                        r.kind = "temp"; r.reason = "磁力宅解析不了这个种子(E_PARSING_VIDEO_LIST，文件是 zip/非视频，非死种)";
+                        // 29.58：实测磁力宅对“被举报屏蔽”的链接也回 E_PARSING_VIDEO_LIST，
+                        // prompt="抱歉，该链接由于被举报已被屏蔽！"（web_api/app_api、up_magnet/add_magnet 都一样）。
+                        // 旧代码只看 code 就写“zip/非视频/解析中”→ 误判。这里按 prompt 区分。
+                        if (prompt0.contains("举报") || prompt0.contains("屏蔽")) {
+                            // 29.60：雷达上线路名 already 是 cilizhai，reason 里再带“磁力宅：”既重复又撑爆标签。
+                            r.kind = "violation"; r.reason = "链接被举报屏蔽（" + prompt0 + "）";
+                        } else {
+                            r.kind = "temp"; r.reason = "视频列表解析失败（E_PARSING_VIDEO_LIST"
+                                    + (prompt0.length() > 0 ? "：" + prompt0 : "") + "）";
+                        }
                     } else {
                         classify(r, pre.toString());
                     }
@@ -1337,6 +1365,14 @@ final class LineTrial {
         Result r = new Result(); long t0 = System.currentTimeMillis();
         String dir = new java.io.File(ctx.getFilesDir(), "xtrial").getAbsolutePath();
         new java.io.File(dir).mkdirs();
+        // 29.68：记录开始前的 xtrial 文件快照，用来找本次新生出的 .torrent
+        //（29.67 实测：new File(dir, fn) 常常不是元数据的落盘名 → 找不到 → 没起 BT 任务，
+        //  120s 探测窗口空转，还是显示旧文案）
+        final java.util.Set<String> beforeNames = new java.util.HashSet<String>();
+        try {
+            java.io.File[] fs0 = new java.io.File(dir).listFiles();
+            if (fs0 != null) for (java.io.File f0 : fs0) beforeNames.add(f0.getName());
+        } catch (Throwable ignore) { }
         String fn = "xtrial_" + (System.currentTimeMillis() % 1000000L);
         com.xunlei.downloadlib.parameter.GetTaskId id =
                 new com.xunlei.downloadlib.parameter.GetTaskId();
@@ -1353,49 +1389,151 @@ final class LineTrial {
         com.xunlei.downloadlib.parameter.XLTaskInfo info =
                 new com.xunlei.downloadlib.parameter.XLTaskInfo();
         boolean alive = false; int st = 0; int err = 0;
-        // 14s → 30s（用户要求）：冷种 14s 内常常只有元数据、还没出内容字节，窗口太短会误杀。
+        // 29.66：phase1 只等到 .torrent 落盘（createBtMagnetTask 只下元数据，不是内容）。
+        java.io.File torFile = new java.io.File(dir, fn);
         for (int i = 0; i < 25; i++) {
             int q = loader.getTaskInfo(tid, 0, info);
             st = info.mTaskStatus; err = info.mErrorCode;
             if (err != 0) break;
-            // 死种误判：之前 status==2 就算 alive —— 死种建任务后 status 也会先变 2，
-            // 但永远拿不到元数据/字节。必须真拿到文件大小或下载字节才算活。
-            // 死种也有 mFileSize（元数据），但永远没有字节 —— 只认 mDownloadSize 才是真能下。
-            // 但实测 mDownloadSize == mFileSize 时那只是 .torrent 元数据，不是内容字节；
-            // 只有 mDownloadSize > mFileSize 才是真内容有吞吐（否则选路误判成“活”）。
             if (info.mFileSize > 0 && info.mDownloadSize > info.mFileSize) { alive = true; break; }
+            if (torFile.exists() && torFile.length() > 100) break;   // 元数据到位 → 去起 BT
             if (st == 3 || st == 4) break;
             Thread.sleep(1200);
         }
         try { loader.stopTask(tid); loader.releaseTask(tid); } catch (Throwable ignore) { }
         r.ms = System.currentTimeMillis() - t0;
-        // 实测数据：把迅雷试提交的全部状态打出来（之前只有死/活结论，err/st 语义无从查起）
+
+        // 29.66：关键修复。老代码到这就结束 → 永远只有 .torrent 元数据、0 内容字节
+        // （123 轮选路全部“0 内容字节”被误杀、从未被选中）。迅雷真正下载内容是
+        // createBtTask(torrent, dir, 144 管道)：照 XunleiEngine.download 的做法真起 BT
+        // 任务并探测内容字节增量，才知道有没有速度。
+        long btBytes = 0; long btTestMs = 0;
+        if (!alive && (err == 0) && st != 3 && st != 4) {
+            if (!torFile.exists() || torFile.length() < 100) {
+                // 兜底：找本次新建、>100 字节的文件（.torrent 落盘名未必等于 fn）
+                java.io.File[] fs = new java.io.File(dir).listFiles();
+                if (fs != null) for (java.io.File f : fs) {
+                    if (f.isFile() && f.length() > 100 && !beforeNames.contains(f.getName())) { torFile = f; break; }
+                }
+            }
+            Log.i("LineTrial", "xunlei torFile? " + torFile.getAbsolutePath()
+                    + " exists=" + torFile.exists() + " len=" + torFile.length());
+            if (torFile.exists() && torFile.length() > 100) {
+                // 29.84：照薄荷实测调用序列（XLLoader frida hook）：
+                // createBtTask(tor,dir,3,1,1) -> deselectBtSubTask -> setTaskLxState(t,0,1)
+                // -> setDownloadTaskOrigin -> setOriginUserAgent -> startTask -> setAccelerateToken
+                try {
+                    Class<?> th = Class.forName("com.xunlei.downloadlib.XLTaskHelper");
+                    try {
+                        Object r0 = th.getMethod("init", android.content.Context.class).invoke(null, ctx);
+                        Log.i("LineTrial", "xunlei XLTaskHelper.init -> " + r0);
+                    } catch (Throwable t4) { Log.i("LineTrial", "xunlei XLTaskHelper.init err " + t4); }
+
+                    com.xunlei.downloadlib.parameter.GetTaskId id2 =
+                            new com.xunlei.downloadlib.parameter.GetTaskId();
+                    int r2 = loader.createBtTask(torFile.getAbsolutePath(), dir, 3, 1, 1, id2);
+                    long tid2 = id2.getTaskId();
+                    Log.i("LineTrial", "xunlei createBtTask(3,1,1) code=" + r2 + " tid=" + tid2);
+                    if ((r2 == 0 || r2 == 0x2328) && tid2 > 0) {
+                        try {
+                            Class<?> bic = Class.forName("com.xunlei.downloadlib.parameter.BtIndexSet");
+                            Object bi = bic.newInstance();
+                            java.lang.reflect.Field fld = bic.getField("mIndexSet");
+                            fld.set(bi, new int[]{0, 2});
+                            Object dr = loader.getClass().getMethod("deselectBtSubTask",
+                                    long.class, bic).invoke(loader, tid2, bi);
+                            Log.i("LineTrial", "xunlei deselectBtSubTask -> " + dr);
+                        } catch (Throwable t6) { Log.i("LineTrial", "xunlei deselect err " + t6); }
+                        try {
+                            Log.i("LineTrial", "xunlei setTaskLxState -> "
+                                    + loader.getClass().getMethod("setTaskLxState", long.class, int.class, int.class)
+                                    .invoke(loader, tid2, 0, 1));
+                        } catch (Throwable t6) { Log.i("LineTrial", "xunlei setTaskLxState err " + t6); }
+                        try {
+                            Log.i("LineTrial", "xunlei setDownloadTaskOrigin -> "
+                                    + loader.getClass().getMethod("setDownloadTaskOrigin", long.class, String.class)
+                                    .invoke(loader, tid2, "manual/manual_newtask(bt)"));
+                        } catch (Throwable t6) { Log.i("LineTrial", "xunlei setDownloadTaskOrigin err " + t6); }
+                        try {
+                            Log.i("LineTrial", "xunlei setOriginUserAgent -> "
+                                    + loader.getClass().getMethod("setOriginUserAgent", long.class, String.class)
+                                    .invoke(loader, tid2, "uTorrent/3000(25756)"));
+                        } catch (Throwable t6) { Log.i("LineTrial", "xunlei setOriginUserAgent err " + t6); }
+                        int stt = loader.startTask(tid2, false);
+                        Log.i("LineTrial", "xunlei startTask -> " + stt);
+
+
+                        com.xunlei.downloadlib.parameter.XLTaskInfo i2 =
+                                new com.xunlei.downloadlib.parameter.XLTaskInfo();
+                        long t1 = System.currentTimeMillis();
+                        long lastD = -1;
+                        for (int k = 0; k < 100; k++) {
+                            loader.getTaskInfo(tid2, 0, i2);
+                            long d = i2.mDownloadSize;
+                            if (k % 10 == 0) Log.i("LineTrial", "xunlei bt probe k=" + k
+                                    + " st=" + i2.mTaskStatus + " err=" + i2.mErrorCode
+                                    + " d=" + d + " fs=" + i2.mFileSize);
+                            if (d > 0 && d != lastD) {
+                                lastD = d;
+                                if (k >= 1 || d > 65536) {
+                                    btBytes = d; btTestMs = System.currentTimeMillis() - t1;
+                                    if (btTestMs >= 3000L) { alive = true; break; }
+                                }
+                            }
+                            if (i2.mTaskStatus == 3 || i2.mTaskStatus == 4 || i2.mErrorCode != 0) {
+                                Log.i("LineTrial", "xunlei bt probe st=" + i2.mTaskStatus
+                                        + " err=" + i2.mErrorCode + " d=" + i2.mDownloadSize);
+                                break;
+                            }
+                            Thread.sleep(1200);
+                        }
+                        try { loader.stopTask(tid2); } catch (Throwable ignore) { }
+                        try { loader.releaseTask(tid2); } catch (Throwable ignore) { }
+                    }
+                } catch (Throwable t3) {
+                    Log.i("LineTrial", "xunlei bt seq err " + t3);
+                }
+            }
+        }
         try {
             Log.i("LineTrial", "xunlei trial report st=" + st + " err=" + err
                     + " mDownloadSize=" + info.mDownloadSize + " mFileSize=" + info.mFileSize
-                    + " createCode=" + code + " tid=" + tid + " ms=" + r.ms + " alive=" + alive);
+                    + " createCode=" + code + " tid=" + tid + " ms=" + r.ms
+                    + " btBytes=" + btBytes + " alive=" + alive);
+        } catch (Throwable ignore) { }
+        // 试提交探测留下的文件清掉（.torrent/部分内容），别把 xtrial 越堆越大
+        try {
+            java.io.File[] fs = new java.io.File(dir).listFiles();
+            if (fs != null) for (java.io.File f : fs) {
+                if (f.isFile() && f.getName().startsWith("xtrial_")
+                        && System.currentTimeMillis() - f.lastModified() < 10 * 60_000L) {
+                    if (f.getName().startsWith(fn)) f.delete();
+                }
+            }
         } catch (Throwable ignore) { }
         if (alive) {
             r.ok = true;
-            // 迅雷试提交已经真下到字节 → 直接算实测 bps（之前 r.bps 永远 0，排序只能用历史）
-            try {
-                long dl = info.mDownloadSize;
-                long fs = info.mFileSize;
-                // 实测（661MB 的种子）：mFileSize=55095、mDownloadSize=55095 —— 那是下到的
-                // .torrent 元数据字节，不是文件内容。拿它算 bps 会得到一个假的 ~45KB/s，
-                // 排序会把 xunlei 压到最后。只有下载量 > 元数据大小才是真内容吞吐。
-                if (dl > 0 && dl > fs) r.bps = dl * 1000L / Math.max(1L, r.ms);
-                else Log.i("LineTrial", "xunlei trial 只拿到元数据 " + dl + "/" + fs + "，不算实测 bps");
-            } catch (Throwable ignore) { }
-        }
-        else if (err != 0 || st == 3 || st == 4) {
+            if (btBytes > 0 && btTestMs > 0) {
+                r.bps = btBytes * 1000L / Math.max(1L, btTestMs);
+            } else {
+                try {
+                    long dl = info.mDownloadSize;
+                    long fs = info.mFileSize;
+                    if (dl > 0 && dl > fs) r.bps = dl * 1000L / Math.max(1L, r.ms);
+                } catch (Throwable ignore) { }
+            }
+        } else if (err != 0 || st == 3 || st == 4) {
             r.kind = "dead"; r.reason = "xunlei status=" + st + " err=" + err
                     + " dl=" + info.mDownloadSize + " size=" + info.mFileSize;
+        } else if (btBytes > 0) {
+            r.kind = "temp"; r.reason = "迅雷 BT 已起但 30s 字节不足（已收 " + btBytes + " 字节）";
         } else {
             r.kind = "temp";
-            r.reason = (info.mDownloadSize > 0
-                    ? "迅雷 30s 只拿到元数据、0 内容字节（无速度）"
-                    : "xunlei 30s 未见元数据");
+            r.reason = (torFile.exists() && torFile.length() > 100)
+                    ? "迅雷拿到元数据但 BT 任务 30s 无内容字节"
+                    : (info.mDownloadSize > 0
+                            ? "迅雷 30s 只拿到元数据、0 内容字节（无速度）"
+                            : "xunlei 30s 未见元数据");
         }
         return r;
     }
@@ -1403,11 +1541,21 @@ final class LineTrial {
     // ---------- 分类 ----------
     private static void classify(Result r, String resp) {
         String low = resp.toLowerCase();
+        // 29.59：磁力宅的 prompt 会写明被举报/屏蔽（即使 code 是 E_INVALID_BTIH/E_PARSING_VIDEO_LIST），
+        // 归类 violation，不能掉进 dead。居云 app 错误码表 E_INVALID_BTIH 的文案就是这句。
+        if (resp.contains("被举报") || resp.contains("已被屏蔽")) {
+            r.kind = "violation";
+            // 短原因放雷达（线路名已显示，不再带“磁力宅：”前缀，也不塞整段 JSON）
+            r.reason = "链接被举报屏蔽";
+            return;
+        }
         // token 过期/无效 ≠ 死种，单独归 auth，不污染死种记录
         if (low.contains("bad_token") || low.contains("unauthorized")
                 || low.contains("unauthenticated") || low.contains("invalid_grant")
                 || low.contains("token_expired") || low.contains("token expired")
-                || low.contains("invalid_token") || low.contains("e_invalid_token")) {
+                || low.contains("invalid_token") || low.contains("e_invalid_token")
+                || low.contains("e_unlogin_user") || low.contains("e_invalid_access_token")
+                || low.contains("e_account_disabled")) {
             r.kind = "auth";
             r.reason = "账号失效: " + resp.substring(0, Math.min(60, resp.length()));
             return;
@@ -1431,6 +1579,22 @@ final class LineTrial {
             r.kind = "temp";
             r.reason = "磁力解析失败(36028 Magnet cannot be parsed)";
             return;
+        }
+        // 29.59：对照磁力宅居云 app 的错误码表（Api.smali），下面这些码原来会掉进 dead：
+        //   E_PARSING_BTIH=解析失败请换链接  E_GETTING_VIDEO_URL=资源转码中  E_INVALID_BTIH=参数/链接无效
+        //   E_TRIAL_DOWNLOAD_RESTRICTED / E_APPLY_PRIVATE_LINK / E_LIMITED_FILE_SIZE / E_FILE_LOCK
+        //   E_INVALID_FID / E_INVALID_FILENAME / E_DST_EXISTS / E_FILE_PATH_TOO_LONG
+        // 都是暂时/参数/文件层错误，不是“死种”，归 temp。
+        String[] tempCodes = {"e_parsing_btih", "e_getting_video_url", "e_invalid_btih",
+                "e_trial_download_restricted", "e_apply_private_link", "e_limited_file_size",
+                "e_file_lock", "e_invalid_fid", "e_invalid_filename", "e_dst_exists",
+                "e_file_path_too_long", "e_invalid_play_id", "e_invalid_preview"};
+        for (String k : tempCodes) {
+            if (low.contains(k)) { r.kind = "temp"; r.reason = "暂时不可用: " + k; return; }
+        }
+        // E_NON_COMPLIANT（不合规）也是违规，不是死种
+        if (low.contains("e_non_compliant") || low.contains("non_compliant")) {
+            r.kind = "violation"; r.reason = "违规: non_compliant"; return;
         }
         // 限流/冷却/每日限额 ≠ 死种 —— 只是暂时不可用，线路仍应可选
         if (low.contains("cooldown") || low.contains("limit") || low.contains("too many")
@@ -1648,14 +1812,15 @@ final class LineTrial {
             String fid2 = sPkFileId;
             if (fid2 != null && fid2.length() > 5) {
                 try {
-                    String dcap2 = pc ? PoolMaint.pkCaptchaPc("POST:/drive/v1/files:batchTrash", dev, uid)
-                            : PkSign.tokenFor("POST:/drive/v1/files:batchTrash", tok, uid);
+                    // 29.64：batchTrash 只进回收站仍占配额，改 batchDelete 永久删
+                    String dcap2 = pc ? PoolMaint.pkCaptchaPc("POST:/drive/v1/files:batchDelete", dev, uid)
+                            : PkSign.tokenFor("POST:/drive/v1/files:batchDelete", tok, uid);
                     Map<String, String> bh = new HashMap<String, String>(hdr);
                     if (dcap2 != null) bh.put("X-Captcha-Token", dcap2);
                     bh.put("Content-Type", "application/json");
                     String body2 = "{\"ids\":[\"" + fid2 + "\"]}";
                     java.net.HttpURLConnection c2 = (java.net.HttpURLConnection) new java.net.URL(
-                            "https://api-drive.mypikpak.com/drive/v1/files:batchTrash").openConnection();
+                            "https://api-drive.mypikpak.com/drive/v1/files:batchDelete").openConnection();
                     c2.setRequestMethod("POST"); c2.setConnectTimeout(15000); c2.setReadTimeout(20000);
                     c2.setDoOutput(true);
                     for (Map.Entry<String, String> e : bh.entrySet()) c2.setRequestProperty(e.getKey(), e.getValue());

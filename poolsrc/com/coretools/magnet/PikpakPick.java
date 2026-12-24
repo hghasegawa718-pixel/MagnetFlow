@@ -757,8 +757,24 @@ public final class PikpakPick {
             Resp r = httpQuick("GET", API + "/drive/v1/tasks?type=offline&limit=100&with=reference_resource"
                     + "&client_id=" + CID, tok, PkSign.deviceId(), cap, null, 8000);
             if (r == null || r.code != 200) return null;
-            return findDoneTask(r.body, hex);
+            String fid = findDoneTask(r.body, hex);
+            if (fid == null) return null;
+            // 29.62：任务表里 COMPLETE ≠ 文件还在。试提交残留/被删过的文件会留下
+            // “已完成”任务记录 → 选路误判“可直接复用”，选中后下载才失败。
+            // 这里再验一次 file 本身存在；查询失败保守按存在处理（不因网络抖动误杀）。
+            if (!fileExists(tok, fid)) return null;
+            return fid;
         } catch (Throwable t) { return null; }
+    }
+
+    /** file 详情接口 200 = 文件还在。失败保守返回 true（网络问题不当成文件没了）。 */
+    private static boolean fileExists(String tok, String fid) {
+        try {
+            String cap = PkSign.tokenFor("GET:/drive/v1/files/" + fid, tok, PkSign.userIdOf(tok));
+            Resp r = httpQuick("GET", API + "/drive/v1/files/" + fid + "?client_id=" + CID,
+                    tok, PkSign.deviceId(), cap, null, 8000);
+            return !(r == null || r.code != 200);
+        } catch (Throwable t) { return true; }
     }
 
     /** 找已完成且 infohash 匹配的任务（只认同一个种子，别拿别的任务凑数）。 */
@@ -864,11 +880,12 @@ public final class PikpakPick {
                 if (ids.length() == 0) continue;
                 JSONObject body = new JSONObject();
                 body.put("ids", ids);
-                // 29.43：batchDelete 真机实报 ok=true 但文件仍在（第 29 轮 Sherlock 3 个号复查仍有）。
-                // 改成 batchTrash（移回收站）——之前手动清残留就是用 batchTrash 才真正从
-                // trashed=false 列表消失。
-                String dcap = PkSign.tokenFor("POST:/drive/v1/files:batchTrash", tok, uid);
-                Resp d = http("POST", API + "/drive/v1/files:batchTrash",
+                // 29.64：29.43 曾改成 batchTrash——但实测 batchTrash 只移回收站，回收站仍占
+                // 6GB 配额（usage_in_trash 涨到 5GB+，号池全满 → 1.9GB 种子离线任务
+                // "Storage space is not enough"）。29.44 已把 ids 从 parent_id 换成文件自身 id，
+                // 那时的 batchDelete"报 ok 但文件仍在"根因是传错 id。这里改回 batchDelete 永久删。
+                String dcap = PkSign.tokenFor("POST:/drive/v1/files:batchDelete", tok, uid);
+                Resp d = http("POST", API + "/drive/v1/files:batchDelete",
                         tok, PkSign.deviceId(), dcap, body.toString());
                 boolean ok = d != null && !d.body.contains("\"error_code\"");
                 Log.i(TAG, "purgeByName " + ids.length() + " ok=" + ok

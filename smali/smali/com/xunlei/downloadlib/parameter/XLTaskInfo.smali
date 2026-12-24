@@ -1,6 +1,5 @@
 .class public Lcom/xunlei/downloadlib/parameter/XLTaskInfo;
 .super Ljava/lang/Object;
-.source ""
 
 # interfaces
 .implements Landroid/os/Parcelable;
@@ -85,8 +84,12 @@
 
 
 # direct methods
-.method public static constructor <clinit>()V
-    .registers 1
+.method static constructor <clinit>()V
+    .locals 1
+
+    const/16 v0, 0x8f
+
+    invoke-static {v0}, Lcom/nmmedit/protect/NativeUtil;->classes3Init0(I)V
 
     new-instance v0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo$1;
 
@@ -98,7 +101,7 @@
 .end method
 
 .method public constructor <init>()V
-    .registers 1
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -106,7 +109,7 @@
 .end method
 
 .method public constructor <init>(Landroid/os/Parcel;)V
-    .registers 4
+    .locals 2
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -289,132 +292,8 @@
 
 
 # virtual methods
-.method public describeContents()I
-    .registers 2
-
-    const/4 v0, 0x0
-
-    return v0
+.method public native describeContents()I
 .end method
 
-.method public writeToParcel(Landroid/os/Parcel;I)V
-    .registers 5
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mTaskId:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-object p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mFileName:Ljava/lang/String;
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeString(Ljava/lang/String;)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mInfoLen:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mTaskStatus:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mErrorCode:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mFileSize:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mDownloadSize:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mDownloadSpeed:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mTotalFileCount:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mDownloadFileCount:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mQueryIndexStatus:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget-object p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mCid:Ljava/lang/String;
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeString(Ljava/lang/String;)V
-
-    iget-object p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mGcid:Ljava/lang/String;
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeString(Ljava/lang/String;)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mOriginSpeed:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mOriginRecvBytes:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mP2SSpeed:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mP2SRecvBytes:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mP2PSpeed:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mP2PRecvBytes:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mAdditionalResCount:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mAdditionalResType:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mAdditionalResVipSpeed:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mAdditionalResVipRecvBytes:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mAdditionalResPeerSpeed:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mAdditionalResPeerBytes:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mDcdnState:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget-wide v0, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mCheckedSize:J
-
-    invoke-virtual {p1, v0, v1}, Landroid/os/Parcel;->writeLong(J)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mLanPeerResState:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    iget p2, p0, Lcom/xunlei/downloadlib/parameter/XLTaskInfo;->mOriginErrcode:I
-
-    invoke-virtual {p1, p2}, Landroid/os/Parcel;->writeInt(I)V
-
-    return-void
+.method public native writeToParcel(Landroid/os/Parcel;I)V
 .end method

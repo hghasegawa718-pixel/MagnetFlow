@@ -100,6 +100,7 @@ public final class BtDownload {
             int loopN = 0;
             long lastDone = -1;
             long lastChangeAt = System.currentTimeMillis();
+            int stallKicks = 0;
             // status() 是 JNI 调用，handle 还没注册好/磁盘忙时会阻塞（实测 100% 挂起根因）。
             // 每次调用包进带超时的任务，超时按"没拿到状态"处理，绝不永久卡死。
             one = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -231,9 +232,40 @@ public final class BtDownload {
                 // 无进展 watchdog：原来 done 60 秒不动就 l.onError("bt 60 秒无进展，换线") 并 break——
                 // 会把已下到 3.x GB、只是暂时没新数据的正常任务误判成死任务（用户明确：BT 不自动判死/换线，
                 // 没速度也让用户自己决定等、暂停或取消；RetryWatch 早已按此约定。这里只记日志，不判死。
-                if (done != lastDone) { lastDone = done; lastChangeAt = System.currentTimeMillis(); }
+                if (done != lastDone) { lastDone = done; lastChangeAt = System.currentTimeMillis(); stallKicks = 0; }
                 if (hasMeta && System.currentTimeMillis() - lastChangeAt > 60000) {
-                    log2f("stall 60s done=" + done + " total=" + total + " (keep waiting, no auto-kill)");
+                    // 29.52：BT 中途没速度（卡在某个进度不动）——按 libtorrent 常见做法救一下：
+                    // ① 每个 stalled 周期（60s 无新字节）forceReannounce + dhtAnnounce 重新找 peer；
+                    // ② 连续 3 个周期（3 分钟）没进展 → pause/resume 一次（重连 swarm）；
+                    // 仍不判死、不换线（用户要求），只是多踢几脚。
+                    stallKicks++;
+                    log2f("stall 60s done=" + done + " total=" + total + " kick#" + stallKicks + " (keep waiting)");
+                    try {
+                        Object h = handleOf(session, hex);
+                        if (h != null) {
+                            h.getClass().getMethod("forceReannounce").invoke(h);
+                            log2f("stall kick: forceReannounce ok");
+                        }
+                    } catch (Throwable t) { log2f("stall kick reannounce ex " + t); }
+                    try {
+                        // 29.53：dhtAnnounce 在 SessionManager（BtSession.sm 字段）上，BtSession 没有 →
+                        // 上版日志 NoSuchMethodException: BtSession.dhtAnnounce。
+                        Class<?> shc = Class.forName("org.libtorrent4j.Sha1Hash");
+                        Object sh = shc.getMethod("parseHex", String.class).invoke(null, hex);
+                        Field smf = session.getClass().getDeclaredField("sm");
+                        smf.setAccessible(true);
+                        Object smObj = smf.get(session);
+                        smObj.getClass().getMethod("dhtAnnounce", shc).invoke(smObj, sh);
+                        log2f("stall kick: dhtAnnounce ok");
+                    } catch (Throwable t) { log2f("stall kick dht ex " + t); }
+                    if (stallKicks % 2 == 0) {
+                        try {
+                            control(session, hex, true);
+                            Thread.sleep(500L);
+                            control(session, hex, false);
+                            log2f("stall kick: pause/resume done");
+                        } catch (Throwable t) { log2f("stall kick pauseresume ex " + t); }
+                    }
                     lastChangeAt = System.currentTimeMillis();
                 }
             }
@@ -249,6 +281,16 @@ public final class BtDownload {
             if (session != null) try { session.getClass().getMethod("stop").invoke(session); }
             catch (Exception ignored) { }
         }
+    }
+
+    private static Object handleOf(Object session, String hex) throws Exception {
+        Field f = session.getClass().getDeclaredField("sm");
+        f.setAccessible(true);
+        Object sm = f.get(session);
+        Method find = sm.getClass().getMethod("find", Class.forName("org.libtorrent4j.Sha1Hash"));
+        Object hash = Class.forName("org.libtorrent4j.Sha1Hash")
+                .getMethod("parseHex", String.class).invoke(null, hex);
+        return find.invoke(sm, hash);
     }
 
     private static void control(Object session, String hex, boolean pause) throws Exception {

@@ -12,6 +12,7 @@ public class XLLoader {
                     String f, String g, String h, int i, int j) { return -1; }
     public int setUserId(String id) { return -1; }
     public int setVipType(String t) { return -1; }
+    public int setTaskUid(long taskId, int uid) { return -1; }
     public int setSpeedLimit(long down, long up) { return -1; }
     public int createBtTask(String torrent, String path, int maxCon, int mode, int seq, GetTaskId id) { return -1; }
     public int createBtMagnetTask(String magnet, String path, String extra, GetTaskId id) { return -1; }

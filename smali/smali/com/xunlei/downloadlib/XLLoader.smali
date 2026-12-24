@@ -3,21 +3,21 @@
 
 
 # static fields
-.field private static final LIBRARY_FILE_SUFFIX:Ljava/lang/String; = "/libxl_thunder_sdk.so"
+.field private static final LIBRARY_FILE_SUFFIX:Ljava/lang/String; = "/libvue-native.so"
 
-.field private static final LIBRARY_NAME:Ljava/lang/String; = "xl_thunder_sdk"
+.field private static final LIBRARY_NAME:Ljava/lang/String; = "vue-native"
 
 .field private static final TAG:Ljava/lang/String; = "XLLoader"
 
 
 # direct methods
 .method public constructor <init>()V
-    .registers 2
+    .locals 1
 
     .line 40
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
-    const-string/jumbo v0, "xl_thunder_sdk"
+    const-string/jumbo v0, "vue-native"
 
     .line 41
     invoke-static {v0}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V
@@ -26,12 +26,12 @@
 .end method
 
 .method public constructor <init>(Landroid/content/Context;)V
-    .registers 3
+    .locals 1
 
     .line 48
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
-    const-string/jumbo v0, "xl_thunder_sdk"
+    const-string/jumbo v0, "vue-native"
 
     .line 49
     invoke-static {p1, v0}, Lcom/xunlei/downloadlib/android/ReLinker;->loadLibrary(Landroid/content/Context;Ljava/lang/String;)V
@@ -40,12 +40,12 @@
 .end method
 
 .method public constructor <init>(Ljava/lang/String;)V
-    .registers 3
+    .locals 1
 
     .line 56
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
-    if-eqz p1, :cond_19
+    if-eqz p1, :cond_0
 
     .line 58
     new-instance v0, Ljava/lang/StringBuilder;
@@ -54,7 +54,7 @@
 
     invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 
-    const-string p1, "/libxl_thunder_sdk.so"
+    const-string p1, "/libvue-native.so"
 
     invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
 
@@ -64,7 +64,7 @@
 
     invoke-static {p1}, Ljava/lang/System;->load(Ljava/lang/String;)V
 
-    :cond_19
+    :cond_0
     return-void
 .end method
 

@@ -1,6 +1,5 @@
 .class public Lcom/xunlei/downloadlib/parameter/GetBooleanParam;
 .super Ljava/lang/Object;
-.source ""
 
 
 # instance fields
@@ -8,8 +7,18 @@
 
 
 # direct methods
+.method static constructor <clinit>()V
+    .locals 1
+
+    const/16 v0, 0x47
+
+    invoke-static {v0}, Lcom/nmmedit/protect/NativeUtil;->classes3Init0(I)V
+
+    return-void
+.end method
+
 .method public constructor <init>()V
-    .registers 1
+    .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
 
@@ -18,10 +27,5 @@
 
 
 # virtual methods
-.method public getValue()Z
-    .registers 2
-
-    iget-boolean v0, p0, Lcom/xunlei/downloadlib/parameter/GetBooleanParam;->mValue:Z
-
-    return v0
+.method public native getValue()Z
 .end method

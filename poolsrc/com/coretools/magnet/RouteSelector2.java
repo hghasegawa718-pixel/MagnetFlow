@@ -140,6 +140,7 @@ public final class RouteSelector2 {
         double secRate = -1;   // 该线路秒传率（-1=无样本）；低说明"种子吃不下"
         boolean unknownSize;   // 文件大小未知：容量无法校验，排序时压到后面
         boolean limited;       // 本轮试提交被限流/冷却（还没验证这个种子）：排序压后，别让它抢 picked
+        boolean cloudDone;     // 云端已完成过这个种子（可直接复用、秒下）：全零回退时优先于 bt
         boolean diskLow;       // 本地空间不足（所有线路最终都写手机）
         long maxFree;          // 该线路容量上限，用于"大小未知"时按容量排序
     }
@@ -628,6 +629,7 @@ public final class RouteSelector2 {
                 if ("pikpak".equals(c.line) && doneCached(ctx, magnet)) {
                     // 这个种子在 pikpak 上有人离线完成过：种子确定活着且能复用，直接给最高优先
                     c.verified = true;
+                    c.cloudDone = true;
                     noteAlive = true;
                 }
             } catch (Throwable ignore) { }
@@ -810,6 +812,16 @@ public final class RouteSelector2 {
         // 全零=没有任何线路证明能下 → 优先选 BT（本地线，有进度/可换线），不选没速度的云线。
         // 没有 BT 候选时才退回 verified 云线；连 verified 都没有 → none。
         if (allZero && pickIdx >= 0) {
+            // 29.61：优先“云端已完成过、可直接复用”的线（pikpak 离线完成过 = 秒下，比 bt 更确定）。
+            // 之前全零一律回退 bt：种子第 1 轮在 pikpak 测到 0.8MB/s 被选中；取消后再解析，
+            // pikpak 已“完成过”跳过直链测速 → speed=0 → 全零回退 bt。这是错的：云端有现成文件就该选它。
+            int doneIdx = -1;
+            for (int i = 0; i < live.size(); i++) {
+                Cand cc = live.get(i);
+                if (cc.cloudDone && cc.hit && !cc.diskLow && !diskTooLow) { doneIdx = i; break; }
+            }
+            if (doneIdx >= 0) { pickIdx = doneIdx; }
+            else {
             int btIdx = -1;
             for (int i = 0; i < live.size(); i++) {
                 Cand cc = live.get(i);
@@ -832,6 +844,7 @@ public final class RouteSelector2 {
                         dropArr.put(rec);
                     } catch (Throwable ignore) { }
                 }
+            }
             }
         }
         String picked = pickIdx < 0 ? "none" : live.get(pickIdx).line;
