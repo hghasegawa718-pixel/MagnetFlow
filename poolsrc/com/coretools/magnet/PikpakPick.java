@@ -1103,7 +1103,8 @@ public final class PikpakPick {
         // 实测补充（SpeedLab.duel，各 100MB）：3 线程 4.18MB/s，8 线程只有 3.42MB/s——
         // 8 线程时每段 12.5MB，线程很快撞段尾干等，连接开销还摊进去了。
         // 所以按「每段至少 32MB」定线程数，而不是无脑加：
-        int threads = (int) Math.max(1, Math.min(8, size / (32L << 20)));
+        long segMin = size >= (64L << 20) ? (32L << 20) : (8L << 20);
+        int threads = (int) Math.max(1, Math.min(8, size / segMin));
         long part = size / threads + 1;
         java.util.List<long[]> segs = new java.util.ArrayList<long[]>();
         for (int i = 0; i < threads; i++) {

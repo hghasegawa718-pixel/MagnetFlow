@@ -145,7 +145,7 @@ public final class SeedrV1 {
                 com.coretools.magnet.engine.SocketDownloader sd =
                         new com.coretools.magnet.engine.SocketDownloader(proxyOf(engine));
                 long size = info.optLong("size", 0);
-                return sd.download(url, target, size, 10, listener);
+                return sd.download(url, target, size, 4, listener);
             }
 
             // 多文件：按选中序号过滤文件夹内的文件
@@ -224,7 +224,7 @@ public final class SeedrV1 {
                 com.coretools.magnet.LiveTask.setName(name);
                 com.coretools.magnet.engine.SocketDownloader sd =
                         new com.coretools.magnet.engine.SocketDownloader(proxyOf(engine));
-                return sd.download(url, target, info.optLong("size", 0), 10, listener);
+                return sd.download(url, target, info.optLong("size", 0), 4, listener);
             }
 
             // ≥2 个文件：target 当目录
@@ -268,7 +268,7 @@ public final class SeedrV1 {
                 Log.i(TAG, "[seedr-v1] 多文件 " + (i + 1) + "/" + chosen.size() + " " + fname);
                 com.coretools.magnet.engine.SocketDownloader sd =
                         new com.coretools.magnet.engine.SocketDownloader(proxyOf(engine));
-                if (!sd.download(url, sub, fsz, 10, subL)) {
+                if (!sd.download(url, sub, fsz, 4, subL)) {
                     if (listener != null) listener.onError("[seedr-v1] 文件下载失败 " + fname);
                     return false;
                 }

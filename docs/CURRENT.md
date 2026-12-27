@@ -382,3 +382,9 @@ bash scripts/check-package-local.sh
   - 未改：`BtTune` 已调优（connections_limit 800 / sock buf 4MB / 关 uTP / aio 8 等）；`PikpakPick` 线程 min(8,size/32MB) 保留。
 - 实测（30.11，Debian 13.8 netinst 794,820,608B）：匿名指纹 → XunleiTrial getTrialKey=8899A34E… → `xunlei bt poll` 2.7–17.2MB/s（最高 17.19MB/s）。
 - 备注：seedr 曾 20 分片直连被 429（18/20 返回 429）——并发不是越高越好，需匹配服务端限流。
+
+## Round28（30.12 补齐下载优化的三项）
+- `SeedrV1` 的三处 `SocketDownloader.download(..., 10, ...)` → 4：WsResume 对 ≥32MB 会 ×2，最终 **8 分片**（原来 20，428 个 429 中的一个直接源头）。
+- `PikpakPick` 线程公式：`min(8, size/32MB)` → 小于 64MB 用 8MB/段（`segMin = size>=64MB ? 32MB : 8MB`），小文件不再只有 1 线程（例：20MB→2、50MB→6、100MB→3）。
+- `TaskRunner` 全局并发：新增 `Semaphore(2, true)`，最多 2 个任务同时跑，排队时 `stage="排队中…"`；`finally` 释放避免泄漏。
+- 真机（30.12，The Naked Gun 2025 1.04GB）：选路时 Seedr 走 `WsResume … seg0..seg7`（确认 8 分片），429 仍有 → 本轮 `TaskRunner: picked=pikpak`。

@@ -13,6 +13,9 @@ import java.util.concurrent.Executors;
 public final class TaskRunner {
     private static final String TAG = "TaskRunner";
     private static final ExecutorService CONTROL = Executors.newSingleThreadExecutor();
+    /** 30.12：全局最多 2 个任务同时下载，多任务会互相抢带宽。 */
+    private static final java.util.concurrent.Semaphore PERMIT =
+            new java.util.concurrent.Semaphore(2, true);
     private static volatile TaskJournal journal;
     private static boolean restored;
     private TaskRunner() { }
@@ -71,34 +74,41 @@ public final class TaskRunner {
         checkpoint(r);
         Thread thread = new Thread(new Runnable() {
             public void run() {
-                LiveTask.attachRun(r);
+                r.stage = "排队中…";
+                NewUi.requestRefresh();
+                PERMIT.acquireUninterruptibly();
                 try {
-                    execute(ctx, r, entry.preferred);
-                } catch (Exception | LinkageError e) {
-                    if (!r.cancel) {
-                        Log.w(TAG, "run failed: " + e.getClass().getSimpleName());
-                        r.attemptError = "下载异常：" + e.getClass().getSimpleName();
-                    }
-                } finally {
+                    LiveTask.attachRun(r);
                     try {
+                        execute(ctx, r, entry.preferred);
+                    } catch (Exception | LinkageError e) {
                         if (!r.cancel) {
-                            int count = r.publishedCount.get();
-                            if (r.publishFailed) TaskStore.addFailed(ctx, r.line, r.name, "保存失败，请检查任务目录和可用空间");
-                            else if (!r.published) TaskStore.addFailed(ctx, r.line, r.name,
-                                    r.attemptError == null ? "未收到有效下载结果" : r.attemptError);
-                            else if (r.selection.incomplete(count)) TaskStore.addFailed(ctx, r.line, r.name,
-                                    "仅保存 " + count + "/" + r.selection.expected() + " 个文件，请核对");
+                            Log.w(TAG, "run failed: " + e.getClass().getSimpleName());
+                            r.attemptError = "下载异常：" + e.getClass().getSimpleName();
                         }
                     } finally {
-                        r.finished = true;
-                        r.running = false;
-                        LiveTask.RUNS.remove(r.key, r);
-                        ProgressNotifier.stop(ctx);
-                        checkpoint(r);
-                        LiveTask.detachRun();
-                        LiveTask.featured();
-                        NewUi.requestRefresh();
+                        try {
+                            if (!r.cancel) {
+                                int count = r.publishedCount.get();
+                                if (r.publishFailed) TaskStore.addFailed(ctx, r.line, r.name, "保存失败，请检查任务目录和可用空间");
+                                else if (!r.published) TaskStore.addFailed(ctx, r.line, r.name,
+                                        r.attemptError == null ? "未收到有效下载结果" : r.attemptError);
+                                else if (r.selection.incomplete(count)) TaskStore.addFailed(ctx, r.line, r.name,
+                                        "仅保存 " + count + "/" + r.selection.expected() + " 个文件，请核对");
+                            }
+                        } finally {
+                            r.finished = true;
+                            r.running = false;
+                            LiveTask.RUNS.remove(r.key, r);
+                            ProgressNotifier.stop(ctx);
+                            checkpoint(r);
+                            LiveTask.detachRun();
+                            LiveTask.featured();
+                            NewUi.requestRefresh();
+                        }
                     }
+                } finally {
+                    PERMIT.release();
                 }
             }
         }, "task-" + r.key);
