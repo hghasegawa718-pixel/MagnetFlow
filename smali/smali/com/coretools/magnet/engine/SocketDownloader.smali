@@ -19,7 +19,7 @@
 
 .field public static final DEFAULT_THREADS:I = 0xa
 
-.field public static final MAX_BUF:I = 0x4000
+.field public static final MAX_BUF:I = 0x10000
 
 .field public static final MAX_REDIRECTS:I = 0x5
 
@@ -27,7 +27,7 @@
 
 .field public static final MAX_THREADS:I = 0x8
 
-.field public static final MIN_BUF:I = 0x2400
+.field public static final MIN_BUF:I = 0x8000
 
 .field private static final NONE:Lcom/coretools/magnet/engine/DownloadListener;
 
@@ -227,7 +227,7 @@
 
     if-ltz p0, :cond_1
 
-    const/16 p0, 0x8
+    const/16 p0, 0x10
 
     return p0
 
@@ -273,11 +273,11 @@
 
     long-to-int p0, p0
 
-    const/16 p1, 0x2400
+    const p1, 0x8000
 
     add-int/2addr p0, p1
 
-    const/16 p2, 0x4000
+    const p2, 0x10000
 
     .line 589
     invoke-static {p2, p0}, Ljava/lang/Math;->min(II)I
@@ -301,7 +301,7 @@
     return p0
 
     :cond_0
-    const/16 v0, 0x8
+    const/16 v0, 0x10
 
     .line 594
     invoke-static {v0, p0}, Ljava/lang/Math;->min(II)I
@@ -441,7 +441,7 @@
 
     :cond_2
     :goto_1
-    const/16 v0, 0x4000
+    const v0, 0x10000
 
     :try_start_3
     new-array v0, v0, [B
@@ -1332,7 +1332,7 @@
 
     move-result-object p2
 
-    const/16 p3, 0x4000
+    const p3, 0x10000
 
     invoke-direct {p1, p2, p3}, Ljava/io/BufferedInputStream;-><init>(Ljava/io/InputStream;I)V
 
@@ -1449,7 +1449,7 @@
 
     move-result-wide v2
 
-    const/16 v4, 0x4000
+    const v4, 0x10000
 
     new-array v5, v4, [B
 
@@ -1565,7 +1565,7 @@
     :cond_2
     move-object v5, v11
 
-    const/16 v4, 0x4000
+    const v4, 0x10000
 
     goto :goto_1
 

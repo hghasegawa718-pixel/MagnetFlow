@@ -372,3 +372,13 @@ bash scripts/check-package-local.sh
 - 真机实测（30.10，wk_api.txt 写坏凭据）：
   - `凭据失效，重新匿名开户 {"code":400,"msg":"登录信息错误","desc":"err001"}` → `匿名账号已自动开户 uid=12247579` → `fingerprint …#0 -> 50E0…B299 / 15A0…563D size=1652`。
 - ⇒ 用户零操作：不登录、不注册、不填 token；联网即自动生成匿名随机账号并自动续期。
+
+## Round27（30.11 下载基础设置：HTTP 并发 8→16、缓冲 8/16KB→64KB、429 快速退避）
+- 排查：应用内没有全局限速设置（`setSpeedLimit` 不调用；调用反而是限速）；`only_wifi` 默认 false、`bt_proxy` 默认 false。
+  设备 Wi-Fi 实测：SCNUNET 5.745GHz 11ac，RSSI −69dBm，Link speed 115Mbps（最高 192Mbps）→ 理论极限约 14.4MB/s。
+- 改动：
+  - `SocketDownloader`（smali）：线程上限 `clamp` 8→16、`adaptThreads` ≥64MB→16、`bufSize` MIN/MAX 0x2400/0x4000→0x8000/0x10000（32–64KB），BufferedInputStream/读缓冲 16KB→64KB。
+  - `WsResume`：读缓冲 8KB→64KB；非 206（429/503）重试 5~10s 固定退避 → 1~3s 抖动退避，并读 `Retry-After`（上限 20s）。
+  - 未改：`BtTune` 已调优（connections_limit 800 / sock buf 4MB / 关 uTP / aio 8 等）；`PikpakPick` 线程 min(8,size/32MB) 保留。
+- 实测（30.11，Debian 13.8 netinst 794,820,608B）：匿名指纹 → XunleiTrial getTrialKey=8899A34E… → `xunlei bt poll` 2.7–17.2MB/s（最高 17.19MB/s）。
+- 备注：seedr 曾 20 分片直连被 429（18/20 返回 429）——并发不是越高越好，需匹配服务端限流。

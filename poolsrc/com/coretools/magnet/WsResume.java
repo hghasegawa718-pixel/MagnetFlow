@@ -114,7 +114,7 @@ public final class WsResume {
 
     private static void segLoop(String url, File file, State st, int idx,
                                 DownloadListener l, Proxy proxy) {
-        byte[] buf = new byte[8 * 1024];   // IDM+ 默认读缓冲 8K
+        byte[] buf = new byte[64 * 1024];  // 30.11: 8K → 64K，减少 read 次数（吞吐瓶颈在应用层）
         int retries = 0;                    // IDM+：单段最多 13 次重试
         int r200 = 0;                       // Range 被忽略(回200) 最多再试 4 次
         while (true) {
@@ -151,7 +151,15 @@ public final class WsResume {
                 }
                 if (code != 206) {
                     if (++retries > 13) { st.failed = true; return; }
-                    try { Thread.sleep(5000L + (long) (Math.random() * 5000)); } catch (InterruptedException ie) { return; }
+                    // 30.11: 429/503 优先按 Retry-After 等，等不到用 1~3s 抖动退避（原来固定 5~10s 太慢）
+                    long waitMs = 1000L + (long) (Math.random() * 2000);
+                    try {
+                        String ra = c.getHeaderField("Retry-After");
+                        if (ra != null) {
+                            waitMs = Math.max(1000L, Math.min(20000L, Long.parseLong(ra.trim()) * 1000L));
+                        }
+                    } catch (Throwable ignore) { }
+                    try { Thread.sleep(waitMs); } catch (InterruptedException ie) { return; }
                     continue;
                 }
                 raf = new RandomAccessFile(file, "rw");
